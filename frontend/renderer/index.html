@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ws://127.0.0.1:*">
+  <title>Gesture Companion</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <div id="menu-container"></div>
+    <div id="bubble" class="hidden"></div>
+    <div id="progress" class="hidden">
+      <div id="progress-bar"></div>
+      <span id="progress-text"></span>
+    </div>
+  </div>
+
+  <script src="../node_modules/pixi.js/dist/pixi.min.js"></script>
+  <script src="live2d.js"></script>
+  <script src="menu.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

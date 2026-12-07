@@ -1,0 +1,28 @@
+camera_index: 0
+show_preview: false
+
+smooth_alpha: 0.25
+pinch_threshold: 0.04
+click_cooldown_ms: 400
+hand_lost_reset_ms: 500
+control_cursor: true
+
+ws_port: 8765
+
+llm_enabled: true
+llm_base_url: "https://api.openai.com/v1"
+llm_api_key: "sk-..."
+llm_model: "gpt-4o-mini"
+llm_options_timeout_s: 3.0
+llm_planner_timeout_s: 5.0
+
+step_interval_ms: 350
+confirm_enabled: false
+confirm_tools: ["type_text", "press_keys", "open_app"]
+
+menu_timeout_s: 10
+wake_animation_ms: 600
+done_display_ms: 1500
+error_display_ms: 2000
+
+window_position: "bottom-right"
