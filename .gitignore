@@ -1,7 +1,7 @@
 # Python
 .venv
-backend/data/*
-backend/memory/*
-backend/logs/*
- backend/models/sensevoice-small-int8-2024-07-17/model.int8.onnx
+backend/data/
+backend/memory/
+backend/logs/
+backend/models/
 plan.md
