@@ -1,21 +1,31 @@
+"""AgentWindow — PyQt5 桌面宠物。
+
+交互:
+  - 鼠标靠近(<=hover_pixels) → 浮现按钮圈(打字 / 语音 / 设置 / 关闭)
+  - 鼠标离开 → 按钮淡出
+  - 点"打字" → 小型输入对话框 → POST /api/chat → 气泡显示回复
+  - 齿轮按钮 → 唤起 SettingsWindow(单一实例)
+  - 拖拽形象 → 移动宠物
+"""
+
+from __future__ import annotations
 import sys
 import math
+import time
 import asyncio
 import yaml
+import json
 from pathlib import Path
 
-from PyQt5.QtWidgets import (QApplication, QLabel, QDialog, QVBoxLayout, QHBoxLayout,
-                              QComboBox, QCheckBox, QPushButton, QFormLayout, QFrame,
-                              QWidget)
+from PyQt5.QtWidgets import (QApplication, QLabel, QLineEdit, QVBoxLayout, QHBoxLayout,
+                              QPushButton, QDialog)
 from PyQt5.QtGui import (QPixmap, QPainter, QColor, QFont, QPen, QPainterPath,
-                          QBrush, QLinearGradient, QPolygon, QIcon)
+                          QBrush, QLinearGradient, QPolygon, QCursor)
 from PyQt5.QtCore import (Qt, QTimer, QThread, pyqtSignal, QPropertyAnimation,
-                           QEasingCurve, QPoint, QRect, QRectF)
+                           QEasingCurve, QPoint, QPointF, QRect, QRectF, QUrl, QEvent)
+from PyQt5.QtWebEngineWidgets import QWebEngineView
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-from perception.desktop import get_windows_near, capture_region
-from agent.advisor import suggest
 
 
 def load_config():
@@ -23,70 +33,71 @@ def load_config():
     with open(cfg_path, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f) or {}
     cfg.setdefault("bubble_style", "white")
-    cfg.setdefault("voice_enabled", False)
     cfg.setdefault("bubble_duration", 8)
+    cfg.setdefault("hover_pixels", 80)
     return cfg
 
 
-def save_config(cfg: dict):
-    cfg_path = Path(__file__).resolve().parent / "config.yaml"
-    with open(cfg_path, "w", encoding="utf-8") as f:
-        yaml.dump(cfg, f, allow_unicode=True, default_flow_style=False)
+API_URL = "http://127.0.0.1:8765"
 
 
-class AdvisorWorker(QThread):
-    result = pyqtSignal(str)
+class ChatWorker(QThread):
+    """在后台线程里 POST /api/chat,避免阻塞 Qt 事件循环。"""
+    done = pyqtSignal(str)
 
-    def __init__(self, context: dict, config: dict, parent=None):
-        super().__init__(parent)
-        self._ctx = context
-        self._cfg = config
-
-    def run(self):
-        try:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            advice = loop.run_until_complete(suggest(self._ctx, self._cfg))
-            loop.close()
-            self.result.emit(advice)
-        except Exception as e:
-            print(f"[advisor] error: {e}", flush=True)
-            self.result.emit("")
-
-
-class SpeechWorker(QThread):
     def __init__(self, text: str, parent=None):
         super().__init__(parent)
         self._text = text
 
     def run(self):
         try:
-            import subprocess
-            import tempfile
-            import os
-            safe = self._text.replace("'", "''").replace("\r\n", " ").replace("\n", " ")
-            ps = (
-                "Add-Type -AssemblyName System.Speech\n"
-                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer\n"
-                "$s.Rate = 0\n"
-                "$s.Volume = 100\n"
-                f"$s.Speak('{safe}')\n"
+            import httpx
+            resp = httpx.post(
+                f"{API_URL}/api/chat",
+                json={"text": self._text},
+                timeout=120.0,
             )
-            tmp = tempfile.NamedTemporaryFile(suffix=".ps1", delete=False, mode="w", encoding="utf-8")
-            tmp.write(ps)
-            tmp.close()
-            result = subprocess.run(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", tmp.name],
-                timeout=30,
-                capture_output=True,
-                creationflags=0x08000000,
-            )
-            if result.returncode != 0:
-                print(f"[speech] stderr: {result.stderr.decode('gbk', errors='ignore')[:200]}", flush=True)
-            os.unlink(tmp.name)
+            if resp.status_code == 200:
+                data = resp.json()
+                self.done.emit(data.get("reply", ""))
+            else:
+                self.done.emit(f"(回复失败: HTTP {resp.status_code})")
         except Exception as e:
-            print(f"[speech] error: {e}", flush=True)
+            self.done.emit(f"(回复失败: {e})")
 
+
+class VoiceWorker(QThread):
+    """后台线程:本地离线 STT 转写 WAV → 文本。"""
+    done = pyqtSignal(str)
+
+    def __init__(self, wav_path: str, parent=None, model_name: str = "tiny",
+                 language: str = "zh", engine: str = "sensevoice", model_dir: str = ""):
+        super().__init__(parent)
+        self._wav = wav_path
+        self._model = model_name
+        self._language = language
+        self._engine = engine
+        self._model_dir = model_dir
+
+    def run(self):
+        try:
+            if self._engine == "whisper":
+                from stt.whisper_engine import transcribe_sync
+                text = transcribe_sync(self._wav, model_name=self._model, language=self._language)
+            else:
+                from stt.sensevoice_engine import transcribe_sync
+                text = transcribe_sync(self._wav, model_dir=self._model_dir, language=self._language)
+            self.done.emit(text or "")
+        except Exception as e:
+            self.done.emit(f"(语音识别失败: {e})")
+        finally:
+            try:
+                Path(self._wav).unlink(missing_ok=True)
+            except Exception:
+                pass
+
+
+# ============== 气泡样式 ==============
 
 STYLES = {
     "white": {
@@ -136,6 +147,7 @@ class BubbleLabel(QLabel):
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
         self._hide_timer.timeout.connect(self.hide)
+        self._sticky = False
 
     def set_style(self, name: str):
         if name in STYLES:
@@ -144,14 +156,16 @@ class BubbleLabel(QLabel):
 
     def set_duration(self, seconds: int):
         if seconds <= 0:
+            self._sticky = True
             self._hide_timer.stop()
         else:
+            self._sticky = False
             self._hide_timer.setInterval(seconds * 1000)
 
     def show_bubble(self):
         self._anim.stop()
         self._anim.start()
-        if self._hide_timer.interval() > 0:
+        if not self._sticky and self._hide_timer.interval() > 0:
             self._hide_timer.start()
 
     def set_tail_side(self, side: str):
@@ -203,67 +217,110 @@ class BubbleLabel(QLabel):
         painter.drawText(text_rect, Qt.AlignLeft | Qt.AlignTop | Qt.TextWordWrap, self.text())
 
 
-class SettingsDialog(QDialog):
-    def __init__(self, config: dict, parent=None):
+# ============== 输入对话框 ==============
+
+class ChatInputDialog(QDialog):
+    """小型输入框,全局快捷键或点按钮唤起。"""
+
+    QSS = """
+    QDialog {
+        background: qlineargradient(x1:0,y1:0,x2:0,y2:1,
+            stop:0 #20232c, stop:1 #161820);
+        border: 1px solid #2e3142;
+        border-radius: 10px;
+    }
+    QLineEdit {
+        background: #0f1118;
+        border: 1px solid #2e3142;
+        border-radius: 6px;
+        padding: 10px 14px;
+        color: #e6e6ea;
+        font-size: 14px;
+        selection-background-color: #7c8cff;
+    }
+    QLineEdit:focus { border-color: #5a68cc; }
+    QPushButton {
+        background: #7c8cff; color: white; border: none;
+        padding: 7px 18px; border-radius: 6px; font-weight: 600;
+    }
+    QPushButton:hover { background: #6a78e8; }
+    QPushButton#cancel { background: transparent; border: 1px solid #2e3142; color: #9a9fb0; }
+    QPushButton#cancel:hover { border-color: #e36b6b; color: #e36b6b; }
+    QLabel#hint { color: #6a6e80; font-size: 11px; }
+    """
+
+    def __init__(self, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("角色设置")
-        self.setWindowFlags(self.windowFlags() | Qt.WindowStaysOnTopHint)
-        self.setMinimumWidth(300)
-        self._cfg = dict(config)
+        self.setWindowTitle("和 Agent 说话")
+        self.setWindowFlags(self.windowFlags() | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setMinimumWidth(460)
+        self.setWindowModality(Qt.ApplicationModal)
+        self.setStyleSheet(self.QSS)
 
-        form = QFormLayout()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setSpacing(10)
 
-        self.style_combo = QComboBox()
-        self.style_combo.addItem("简约白", "white")
-        self.style_combo.addItem("深夜黑", "dark")
-        self.style_combo.addItem("少女粉", "pink")
-        idx = self.style_combo.findData(self._cfg.get("bubble_style", "white"))
-        if idx >= 0:
-            self.style_combo.setCurrentIndex(idx)
-        form.addRow("气泡风格：", self.style_combo)
+        # 标题
+        title = QLabel("💬  打字告诉我你想做什么")
+        title.setStyleSheet("color: #e6e6ea; font-size: 13px; font-weight: 600;")
+        layout.addWidget(title)
 
-        self.voice_check = QCheckBox("开启语音朗读")
-        self.voice_check.setChecked(self._cfg.get("voice_enabled", False))
-        form.addRow("", self.voice_check)
+        # 输入框
+        self.edit = QLineEdit(self)
+        self.edit.setPlaceholderText("Enter 发送  |  Esc 取消")
+        self.edit.setFont(QFont("Microsoft YaHei UI", 13))
+        layout.addWidget(self.edit)
 
-        self.duration_combo = QComboBox()
-        self.duration_combo.addItem("不自动消失", 0)
-        for s in [4, 6, 8, 12, 20]:
-            self.duration_combo.addItem(f"{s} 秒", s)
-        cur = self._cfg.get("bubble_duration", 8)
-        idx = self.duration_combo.findData(cur)
-        if idx >= 0:
-            self.duration_combo.setCurrentIndex(idx)
-        form.addRow("气泡显示：", self.duration_combo)
-
+        # 按钮行(必须先建 ok_btn,才能 textChanged 里引用)
         btn_row = QHBoxLayout()
-        ok = QPushButton("确定")
-        cancel = QPushButton("取消")
-        ok.clicked.connect(self.accept)
-        cancel.clicked.connect(self.reject)
+        hint = QLabel("Ctrl+Shift+A 全局唤起")
+        hint.setObjectName("hint")
+        btn_row.addWidget(hint)
         btn_row.addStretch()
-        btn_row.addWidget(ok)
-        btn_row.addWidget(cancel)
 
-        root = QVBoxLayout(self)
-        root.addLayout(form)
-        root.addLayout(btn_row)
+        cancel_btn = QPushButton("取消")
+        cancel_btn.setObjectName("cancel")
+        cancel_btn.clicked.connect(self.reject)
+        btn_row.addWidget(cancel_btn)
 
-    def result_config(self) -> dict:
-        self._cfg["bubble_style"] = self.style_combo.currentData()
-        self._cfg["voice_enabled"] = self.voice_check.isChecked()
-        self._cfg["bubble_duration"] = self.duration_combo.currentData()
-        return self._cfg
+        self.ok_btn = QPushButton("发送")
+        self.ok_btn.clicked.connect(self.accept)
+        self.ok_btn.setEnabled(False)
+        btn_row.addWidget(self.ok_btn)
+        layout.addLayout(btn_row)
 
+        self.edit.returnPressed.connect(self.accept)
+        self.edit.textChanged.connect(self._on_text_change)
+
+    def _on_text_change(self, text: str):
+        self.ok_btn.setEnabled(bool(text.strip()))
+
+    def get_text(self) -> str:
+        return self.edit.text().strip()
+
+    def keyPressEvent(self, event):
+        # Esc 取消(虽然 QDialog 默认就有,确保一下)
+        if event.key() == Qt.Key_Escape:
+            self.reject()
+            return
+        super().keyPressEvent(event)
+
+
+# ============== 宠物窗口 ==============
 
 class AgentWindow(QLabel):
-    SCAN_RADIUS = 400
-    SNAP_MARGIN = 150
-    GEAR_SIZE = 44
-    GEAR_MARGIN = 6
+    # 浮现按钮圈:打字 / 语音 / 设置 / 关闭
+    ACTIONS = [
+        ("type",     "⌨", "打字"),
+        ("voice",    "🎤", "语音"),
+        ("settings", "⚙", "设置"),
+        ("close",    "✕", "关闭"),
+    ]
 
-    def __init__(self):
+    def __init__(self, settings_win=None):
         super().__init__()
+        self._settings_win = settings_win
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFixedSize(360, 360)
@@ -276,19 +333,11 @@ class AgentWindow(QLabel):
         self.pix_normal = scale(str(assets / "character.png"))
         self.pix_pat = scale(str(assets / "frames" / "frame-pat.png"))
         self.pix_sleep = scale(str(assets / "frames" / "frame-sleep.png"))
-        self.pix_shock = scale(str(assets / "frames" / "frame-shock.png"))
         self.setPixmap(self.pix_normal)
 
         self._drag_offset = None
-        self._last_scan_key = None
-        self._worker = None
-        self._speech = None
 
         self.config = load_config()
-        cfg_base = self.config.get("llm_base_url", "")
-        if "deepseek" not in cfg_base:
-            self.config["llm_base_url"] = "https://api.deepseek.com/v1"
-            self.config["llm_model"] = "deepseek-chat"
 
         self.bubble = BubbleLabel()
         self.bubble.set_style(self.config.get("bubble_style", "white"))
@@ -300,65 +349,121 @@ class AgentWindow(QLabel):
         self.sleep_timer.setInterval(6000)
         self.sleep_timer.timeout.connect(self._to_sleep)
 
-        self.rescan_timer = QTimer(self)
-        self.rescan_timer.setInterval(3000)
-        self.rescan_timer.timeout.connect(self._scan)
-        self.rescan_timer.start()
+        # 鼠标靠近检测(用全局坐标轮询)
+        self._hover_pixels = self.config.get("hover_pixels", 80)
+        self._buttons_visible = False
+        self._check_timer = QTimer(self)
+        self._check_timer.setInterval(120)
+        self._check_timer.timeout.connect(self._check_hover)
+        self._check_timer.start()
+
+        # ChatWorker 引用
+        self._chat_worker = None
+
+        # 语音录制状态计时器
+        self._recorder = None
+        self._voice_worker = None
+        self._voice_start_ts = 0.0
+        self._voice_timer = QTimer(self)
+        self._voice_timer.setInterval(500)
+        self._voice_timer.timeout.connect(self._update_voice_timer)
+
+    # ------- 浮现按钮圈 -------
+
+    def _check_hover(self):
+        # 把按钮圈画在 self 上:根据鼠标全局坐标算距离
+        cursor = QCursor.pos()
+        center_x = self.x() + self.width() / 2
+        center_y = self.y() + self.height() / 2
+        dist = math.hypot(cursor.x() - center_x, cursor.y() - center_y)
+
+        near = dist <= self._hover_pixels + self.width() / 2
+        if near and not self._buttons_visible:
+            self._buttons_visible = True
+            self.update()
+        elif not near and self._buttons_visible:
+            self._buttons_visible = False
+            self.update()
 
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
 
-        gx = self.width() - self.GEAR_SIZE - self.GEAR_MARGIN
-        gy = self.height() - self.GEAR_SIZE - self.GEAR_MARGIN
-        cx = gx + self.GEAR_SIZE / 2
-        cy = gy + self.GEAR_SIZE / 2
-        outer_r = self.GEAR_SIZE / 2 - 2
-        inner_r = outer_r * 0.45
-        tooth_count = 8
+        # 浮现按钮圈(鼠标靠近时)
+        if self._buttons_visible:
+            self._paint_action_buttons(painter)
 
-        painter.setBrush(QColor(255, 255, 255, 210))
-        painter.setPen(QPen(QColor(120, 120, 140, 200), 1.5))
+    def _paint_action_buttons(self, painter: QPainter):
+        cx = self.width() / 2
+        cy = self.height() / 2
+        ring_r = 140  # 按钮圈半径
+        btn_r = 28    # 按钮半径
 
-        path = QPainterPath()
-        for i in range(tooth_count * 2):
-            angle = (i / (tooth_count * 2)) * 360
-            r = outer_r if i % 2 == 0 else outer_r * 0.78
-            rad = angle * 3.14159 / 180
-            x = cx + r * math.cos(rad)
-            y = cy + r * math.sin(rad)
-            if i == 0:
-                path.moveTo(x, y)
-            else:
-                path.lineTo(x, y)
-        path.closeSubpath()
-        painter.drawPath(path)
+        n = len(self.ACTIONS)
+        for i, (key, icon, label) in enumerate(self.ACTIONS):
+            angle = -math.pi / 2 + (i / n) * 2 * math.pi
+            bx = cx + ring_r * math.cos(angle)
+            by = cy + ring_r * math.sin(angle)
 
-        painter.setBrush(QColor(30, 30, 40))
-        painter.setPen(Qt.NoPen)
-        painter.drawEllipse(QPoint(int(cx), int(cy)), int(inner_r), int(inner_r))
+            # 按钮圆
+            painter.setBrush(QColor(30, 32, 42, 230))
+            painter.setPen(QPen(QColor(124, 140, 255, 200), 1.5))
+            painter.drawEllipse(QPointF(bx, by), btn_r, btn_r)
 
-    def _gear_rect(self) -> QRect:
-        gx = self.width() - self.GEAR_SIZE - self.GEAR_MARGIN
-        gy = self.height() - self.GEAR_SIZE - self.GEAR_MARGIN
-        return QRect(gx, gy, self.GEAR_SIZE, self.GEAR_SIZE)
+            # 图标
+            painter.setPen(QColor(230, 230, 240))
+            painter.setFont(QFont("Segoe UI Emoji", 14))
+            painter.drawText(QRectF(bx - btn_r, by - btn_r, btn_r * 2, btn_r * 2),
+                             Qt.AlignCenter, icon)
+
+    def _hit_action(self, local_x: int, local_y: int) -> str | None:
+        """点击测试:返回 action key 或 None。"""
+        if not self._buttons_visible:
+            return None
+        cx = self.width() / 2
+        cy = self.height() / 2
+        ring_r = 140
+        btn_r = 28
+        n = len(self.ACTIONS)
+        for i, (key, _, _) in enumerate(self.ACTIONS):
+            angle = -math.pi / 2 + (i / n) * 2 * math.pi
+            bx = cx + ring_r * math.cos(angle)
+            by = cy + ring_r * math.sin(angle)
+            if math.hypot(local_x - bx, local_y - by) <= btn_r:
+                return key
+        return None
+
+    # ------- 鼠标事件 -------
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.LeftButton and self._gear_rect().contains(event.pos()):
-            dlg = SettingsDialog(self.config, self)
-            if dlg.exec_() == QDialog.Accepted:
-                self.config = dlg.result_config()
-                save_config(self.config)
-                self.bubble.set_style(self.config.get("bubble_style", "white"))
-                self.bubble.set_duration(self.config.get("bubble_duration", 8))
+        if event.button() != Qt.LeftButton:
             return
 
-        if event.button() == Qt.LeftButton:
-            self.setPixmap(self.pix_pat)
-            self.bubble.hide()
-            self.sleep_timer.stop()
-            self._drag_offset = event.globalPos() - self.frameGeometry().topLeft()
+        # 1. 浮现按钮圈点击
+        action = self._hit_action(event.pos().x(), event.pos().y())
+        if action == "type":
+            self._open_chat_dialog()
+            return
+        elif action == "voice":
+            # 按住说话:点一下启动录音,再点停止(简化 push-to-talk)
+            self._toggle_voice()
+            return
+        elif action == "settings":
+            if self._settings_win is not None:
+                self._settings_win.show()
+                self._settings_win.raise_()
+                self._settings_win.activateWindow()
+            return
+        elif action == "close":
+            QApplication.quit()
+            return
+
+        # 2. 拖拽形象
+        self.setPixmap(self.pix_pat)
+        self.bubble.hide()
+        self.sleep_timer.stop()
+        self._drag_offset = event.globalPos() - self.frameGeometry().topLeft()
 
     def mouseMoveEvent(self, event):
         if self._drag_offset and event.buttons() & Qt.LeftButton:
@@ -368,61 +473,110 @@ class AgentWindow(QLabel):
         self.setPixmap(self.pix_normal)
         self._drag_offset = None
         self.sleep_timer.start()
-        self._scan()
 
     def _to_sleep(self):
         self.setPixmap(self.pix_sleep)
 
-    def _scan(self):
-        center = self.rect().center()
-        abs_x = self.x() + center.x()
-        abs_y = self.y() + center.y()
+    # ------- 对话 -------
 
-        nearby = get_windows_near(abs_x, abs_y, self.SCAN_RADIUS)
-        nearby = [w for w in nearby if w["category"] not in ("桌面", "未知")]
+    def _open_chat_dialog(self):
+        dlg = ChatInputDialog(self)
+        # 居中到宠物旁边
+        dlg.adjustSize()
+        dx = self.x() + self.width() / 2 - dlg.width() / 2
+        dy = self.y() - dlg.height() - 10
+        if dy < 0:
+            dy = self.y() + self.height() + 10
+        dlg.move(int(dx), int(dy))
 
-        if not nearby:
-            self._last_scan_key = None
+        dlg.edit.setFocus()
+        dlg.edit.selectAll()
+        if dlg.exec_() == QDialog.Accepted:
+            text = dlg.get_text()
+            if text:
+                self._send_chat(text)
+
+    def _send_chat(self, text: str):
+        # 先显示用户消息气泡
+        self._show_bubble(f"你: {text}")
+
+        # 打字姿势
+        self.setPixmap(self.pix_pat)
+
+        self._chat_worker = ChatWorker(text, self)
+        self._chat_worker.done.connect(self._on_chat_reply)
+        self._chat_worker.start()
+
+    def _on_chat_reply(self, reply: str):
+        self.setPixmap(self.pix_normal)
+        self._show_bubble(reply)
+
+    # ------- 语音输入 -------
+
+    def _toggle_voice(self):
+        """点一下开始录,再点/再按快捷键停止(简化 push-to-talk)。"""
+        try:
+            from stt.recorder import PushToTalkRecorder
+        except Exception as e:
+            self._show_bubble(f"语音模块加载失败: {e}")
             return
 
-        key = "|".join(f"{w['category']}:{w['title'][:20]}" for w in nearby[:3])
-        if key == self._last_scan_key:
+        if self._recorder is None:
+            self._recorder = PushToTalkRecorder()
+
+        if self._recorder.is_running:
+            # 停止录音 → 转写 → 发送
+            self._voice_timer.stop()
+            self.bubble.set_duration(self.config.get("bubble_duration", 8))
+            self._show_bubble("语音识别中...")
+            wav_path = self._recorder.stop()
+            if not wav_path:
+                err = self._recorder.error or "没录到声音,再说一次~"
+                self._show_bubble(err)
+                return
+            model = self.config.get("stt_model", "tiny")
+            lang = self.config.get("stt_language", "zh")
+            engine = self.config.get("stt_engine", "sensevoice")
+            model_dir = self.config.get("stt_model_dir", "")
+            self._voice_worker = VoiceWorker(
+                wav_path, self, model_name=model, language=lang,
+                engine=engine, model_dir=model_dir,
+            )
+            self._voice_worker.done.connect(self._on_voice_result)
+            self._voice_worker.start()
+        else:
+            self._recorder.start()
+            if self._recorder.error:
+                self._show_bubble(self._recorder.error)
+                return
+            self._voice_start_ts = time.time()
+            # 录音提示常驻气泡
+            self.bubble.set_duration(0)
+            self._show_bubble("🎤 正在录音... 再点 🎤 或按 Ctrl+Shift+V 停止")
+            self._voice_timer.start()
+
+    def _update_voice_timer(self):
+        if self._recorder is None or not self._recorder.is_running:
+            self._voice_timer.stop()
+            if self._recorder is not None and self._recorder.error:
+                self.bubble.set_duration(self.config.get("bubble_duration", 8))
+                self._show_bubble(self._recorder.error)
             return
-        self._last_scan_key = key
+        sec = int(time.time() - self._voice_start_ts)
+        self._show_bubble(f"🎤 正在录音 {sec}s... 再点 🎤 或按 Ctrl+Shift+V 停止")
 
-        snap_left = max(0, self.x() - self.SNAP_MARGIN)
-        snap_top = max(0, self.y() - self.SNAP_MARGIN)
-        snap_right = self.x() + self.width() + self.SNAP_MARGIN
-        snap_bottom = self.y() + self.height() + self.SNAP_MARGIN
-        snap_w = snap_right - snap_left
-        snap_h = snap_bottom - snap_top
-        snap_b64 = capture_region(snap_left, snap_top, snap_w, snap_h)
-
-        print(f"[scan] near={len(nearby)} snap={'ok' if snap_b64 else 'none'}", flush=True)
-        for w in nearby[:5]:
-            print(f"  - {w['category']}: {w['title']}", flush=True)
-
-        self.setPixmap(self.pix_shock)
-
-        context = {
-            "nearby_windows": [
-                {"category": w["category"], "title": w["title"]} for w in nearby[:6]
-            ],
-            "screenshot_b64": snap_b64,
-        }
-
-        self._worker = AdvisorWorker(context, self.config)
-        self._worker.result.connect(self._on_advice)
-        self._worker.start()
-
-    def _on_advice(self, text: str):
-        if not text:
-            self.setPixmap(self.pix_normal)
+    def _on_voice_result(self, text: str):
+        self.bubble.set_duration(self.config.get("bubble_duration", 8))
+        if not text or not text.strip():
+            self._show_bubble("没识别到内容,换个地方试试~")
             return
+        if text.startswith("(语音识别失败"):
+            self._show_bubble(text)
+            return
+        self._send_chat(text.strip())
 
-        print(f"[advisor] {text}", flush=True)
+    def _show_bubble(self, text: str):
         self.bubble.setText(text)
-
         fm = self.bubble.fontMetrics()
         inner_w = self.bubble.minimumWidth() - self.bubble.MARGIN * 2 - 36
         text_rect = fm.boundingRect(0, 0, inner_w, 0, Qt.TextWordWrap, text)
@@ -439,7 +593,6 @@ class AgentWindow(QLabel):
             bx = screen.left() + 4
         if bx + self.bubble.width() > screen.right() - 4:
             bx = screen.right() - self.bubble.width() - 4
-
         if by < screen.top() + 4:
             by = self.y() + self.height() - self.bubble.MARGIN
             tail_side = "top"
@@ -449,17 +602,71 @@ class AgentWindow(QLabel):
         self.bubble.show()
         self.bubble.raise_()
         self.bubble.show_bubble()
-        self.setPixmap(self.pix_normal)
-        self.sleep_timer.start()
 
-        if self.config.get("voice_enabled", False):
-            self._speech = SpeechWorker(text)
-            self._speech.start()
 
+# ============== 全局快捷键 ==============
+
+def setup_global_hotkeys(win: AgentWindow) -> None:
+    """用 pynput 监听全局快捷键,唤起打字对话框 / 语音开关。"""
+    try:
+        from pynput import keyboard
+    except ImportError:
+        print("[hotkeys] pynput not installed, skipping", flush=True)
+        return
+
+    def on_type():
+        # 切到主线程
+        QApplication.postEvent(win, _HotkeyEvent("type"))
+
+    def on_voice():
+        QApplication.postEvent(win, _HotkeyEvent("voice"))
+
+    # Ctrl+Shift+A: 打字
+    # Ctrl+Shift+V: 开始/停止语音输入
+    try:
+        hotkey = keyboard.GlobalHotKeys({
+            "<ctrl>+<shift>+a": on_type,
+            "<ctrl>+<shift>+v": on_voice,
+        })
+        hotkey.start()
+        print("[hotkeys] Ctrl+Shift+A → 打字框 | Ctrl+Shift+V → 语音输入", flush=True)
+    except Exception as e:
+        print(f"[hotkeys] failed: {e}", flush=True)
+
+
+class _HotkeyEvent(QEvent):
+    """自定义 Qt 事件:让 pynput 线程可以安全切回主线程。"""
+    EVENT_TYPE = QEvent.Type(QEvent.registerEventType())
+
+    def __init__(self, kind: str):
+        super().__init__(self.EVENT_TYPE)
+        self.kind = kind
+
+
+# 为了让 postEvent 能被覆盖,给 AgentWindow 加自定义事件处理
+_orig_event = AgentWindow.event
+
+
+def _event_dispatch(self, event):
+    if isinstance(event, _HotkeyEvent):
+        if event.kind == "type":
+            self._open_chat_dialog()
+            return True
+        if event.kind == "voice":
+            self._toggle_voice()
+            return True
+    return _orig_event(self, event)
+
+
+AgentWindow.event = _event_dispatch
+
+
+# ============== main ==============
 
 if __name__ == '__main__':
     app = QApplication(sys.argv)
     win = AgentWindow()
     win.show()
+    setup_global_hotkeys(win)
     print('[main] agent is running', flush=True)
     sys.exit(app.exec_())

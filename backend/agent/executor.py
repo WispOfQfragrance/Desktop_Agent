@@ -1,14 +1,22 @@
+"""Executor — 顺序执行 planner 产出的 tool steps。
+
+现在 ws 参数是 ws_send callable,不再是 WSServer 对象。
+"""
+
+from __future__ import annotations
 import asyncio
-from typing import Optional
+from typing import Optional, Callable, Awaitable
 from utils.logger import get_logger
 from agent import tools
 
 logger = get_logger("executor")
 
+SendFn = Callable[[dict], Awaitable[None]]
+
 
 async def execute(
     plan: list[dict],
-    ws,
+    ws_send: SendFn,
     config: dict,
     stop_event: Optional[asyncio.Event] = None,
 ) -> bool:
@@ -21,7 +29,7 @@ async def execute(
             logger.info("Execution interrupted at step %d", i + 1)
             return False
 
-        await ws.send({
+        await ws_send({
             "type": "step",
             "index": i + 1,
             "total": len(plan),
@@ -35,14 +43,14 @@ async def execute(
             logger.info("Confirm tool %s (MVP: skip)", tool_name)
 
         try:
-            ok = await tools.run_tool(tool_name, tool_args, ws=ws)
+            ok = await tools.run_tool(tool_name, tool_args, ws_send=ws_send)
         except Exception as e:
             logger.error("Tool %s failed: %s", tool_name, e)
-            await ws.send({"type": "error", "message": f"工具 {tool_name} 执行失败: {e}"})
+            await ws_send({"type": "error", "message": f"工具 {tool_name} 执行失败: {e}"})
             return False
 
         if not ok:
-            await ws.send({"type": "error", "message": f"工具 {tool_name} 返回失败"})
+            await ws_send({"type": "error", "message": f"工具 {tool_name} 返回失败"})
             return False
 
         await asyncio.sleep(step_interval)

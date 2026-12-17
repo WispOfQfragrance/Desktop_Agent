@@ -1,14 +1,20 @@
-import asyncio
+"""llm_options — 给用户点宠物弹出来的菜单选项。
+
+现在改成接受 Provider + Persona,不再硬写 httpx。
+"""
+
+from __future__ import annotations
 import json
 import re
-import httpx
 from utils.logger import get_logger
+from persona.schema import Persona
+from providers.base import LLMProvider
 
 logger = get_logger("llm_options")
 
-SYSTEM_PROMPT = (
+DEFAULT_SYSTEM_PROMPT = (
     "你是桌面助手的选项生成器。根据上下文生成 3-5 个用户可能想执行的任务选项。\n"
-    '只输出 JSON：{"options":[{"id":"短英文id","label":"中文选项"}]}\n'
+    '只输出 JSON:{"options":[{"id":"短英文id","label":"中文选项"}]}\n'
     "不要输出解释、Markdown 或多余文字。"
 )
 
@@ -16,31 +22,32 @@ MAX_LABEL_LEN = 12
 ID_PATTERN = re.compile(r"^[a-z0-9_]{1,32}$")
 
 
-async def generate(ctx: dict, config: dict, timeout: float = 3.0) -> list[dict]:
+async def generate(
+    ctx: dict,
+    *,
+    provider: LLMProvider,
+    persona: Persona,
+    config: dict,
+    timeout: float = 3.0,
+) -> list[dict]:
     if not config.get("llm_enabled", True):
         return []
 
-    url = f"{config.get('llm_base_url', 'https://api.openai.com/v1').rstrip('/')}/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {config.get('llm_api_key', '')}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "model": config.get("llm_model", "gpt-4o-mini"),
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": json.dumps(ctx, ensure_ascii=False)},
-        ],
-        "temperature": 0.7,
-        "max_tokens": 300,
-    }
+    system_prompt = persona.options_style or DEFAULT_SYSTEM_PROMPT
+    persona_msgs = persona.messages()
+    messages = [
+        *persona_msgs,
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": json.dumps(ctx, ensure_ascii=False)},
+    ]
 
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            text = data["choices"][0]["message"]["content"].strip()
+        text = await provider.chat(
+            messages,
+            temperature=0.7,
+            max_tokens=300,
+            timeout=timeout,
+        )
     except Exception as e:
         logger.warning("LLM options request failed: %s", e)
         return []

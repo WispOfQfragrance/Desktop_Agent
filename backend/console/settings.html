@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyAgent 设置</title>
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<div id="boot">正在载入…</div>
+<aside id="rail" hidden>
+  <div class="brand">
+    <div class="brand-mark"></div>
+    <div class="brand-name">MyAgent</div>
+  </div>
+  <nav>
+    <button class="rail-btn active" data-page="chat">对话</button>
+    <button class="rail-btn" data-page="tools">工具</button>
+    <button class="rail-btn" data-page="common">常用</button>
+    <button class="rail-btn" data-page="persona">Persona</button>
+    <button class="rail-btn" data-page="llm">LLM</button>
+    <button class="rail-btn" data-page="about">关于</button>
+  </nav>
+  <div class="rail-spacer"></div>
+  <div class="status" id="status">连接中…</div>
+</aside>
+<main id="main" hidden></main>
+<div id="toast"></div>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

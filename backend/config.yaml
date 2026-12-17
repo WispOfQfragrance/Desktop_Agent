@@ -1,28 +1,48 @@
-bubble_duration: 0
-bubble_style: pink
+# ============== MyAgent 配置 ==============
+
+# -- WebSocket / HTTP --
+ws_port: 8765
+
+# -- LLM --
+llm_provider: deepseek            # openai | deepseek | moonshot | qwen | zhipu | ollama | 自定义
+llm_api_key: "sk-a792c90f771544e4920e377dc62956a0"               # 没填的话 Ollama 不用,其他 provider 需要
+llm_base_url: https://api.deepseek.com/v1
+llm_model: deepseek-chat
+llm_enabled: true
+llm_options_timeout_s: 3.0
+llm_planner_timeout_s: 25.0
+llm_planner_max_tokens: 2500
+
+# -- 语音输入(本地离线 STT) --
+stt_engine: sensevoice       # sensevoice(离线,推荐) | whisper(需本地模型缓存)
+stt_model_dir: models/sensevoice-small-int8-2024-07-17
+stt_model: tiny              # 仅 whisper 引擎使用
+stt_language: zh             # zh / en / ja / ko / yue / auto
+
+# -- 摄像头 / 视觉理解 --
 camera_index: 0
-click_cooldown_ms: 400
+vision_base_url: ""          # 视觉模型 OpenAI 兼容地址,留空则回退用 llm_base_url
+vision_api_key: ""           # 留空则回退用 llm_api_key
+vision_model: deepseek-chat  # 多模态模型,留空则回退用 llm_model;也可换成 qwen-vl-max / gpt-4o 等
+
+# -- 执行 --
+step_interval_ms: 350
 confirm_enabled: false
 confirm_tools:
 - type_text
 - press_keys
 - open_app
-control_cursor: true
+
+# -- UI 时机 --
+menu_timeout_s: 10
 done_display_ms: 1500
 error_display_ms: 2000
-hand_lost_reset_ms: 500
-llm_api_key: "none"
-llm_base_url: https://api.deepseek.com/v1
-llm_enabled: true
-llm_model: deepseek-chat
-llm_options_timeout_s: 3.0
-llm_planner_timeout_s: 5.0
-menu_timeout_s: 10
-pinch_threshold: 0.04
-show_preview: false
-smooth_alpha: 0.25
-step_interval_ms: 350
-voice_enabled: true
-wake_animation_ms: 600
+
+# -- 宠物窗口 --
 window_position: bottom-right
-ws_port: 8765
+bubble_style: pink
+wake_animation_ms: 600
+
+# -- 其他 --
+control_cursor: true
+smooth_alpha: 0.25

@@ -1,10 +1,36 @@
-mediapipe>=1.0.0
-opencv-python>=4.8.0
-numpy>=1.24.0
-pyautogui>=0.9.54
-websockets>=11.0
+# core runtime
 pyyaml>=6.0
 httpx>=0.25.0
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+pydantic>=2.0
+
+# GUI
+PyQt5>=5.15.0
+PyQtWebEngine>=5.15.0
+
+# mouse / keyboard / screen
+pyautogui>=0.9.54
+Pillow>=10.0.0
 screeninfo>=0.8.1
 pygetwindow>=0.0.9
-PyQt5>=5.15.0
+pynput>=1.7.6
+
+# local offline speech-to-text (SenseVoice via sherpa-onnx)
+numpy>=1.26.0
+sherpa-onnx>=1.10.0
+sounddevice>=0.4.6
+
+# optional fallback engine (not required for SenseVoice)
+# faster-whisper>=1.0.0
+
+# office documents / code
+python-docx>=1.1.0
+python-pptx>=0.6.23
+
+# camera / clipboard
+opencv-python>=4.9.0
+pyperclip>=1.8.2
+
+# browser automation (reuses local Edge/Chrome, persistent login profile)
+playwright>=1.40.0
