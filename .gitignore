@@ -1,4 +1,7 @@
 # Python
 .venv
 plan.md
-backend/models/sensevoice-small-int8-2024-07-17/model.int8.onnx
+
+# 大模型文件
+*.onnx
+backend/models/
