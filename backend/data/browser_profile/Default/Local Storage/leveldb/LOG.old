@@ -1,0 +1,5 @@
+2026/12/16-21:08:05.286 5c74 Reusing MANIFEST D:\demo\Agent\Desktop_Agent\backend\data\browser_profile\Default\Local Storage\leveldb/MANIFEST-000001
+2026/12/16-21:08:05.289 5c74 Recovering log #3
+2026/12/16-21:08:05.289 5c74 Level-0 table #3: started
+2026/12/16-21:08:05.302 5c74 Level-0 table #3: 21934 bytes OK
+2026/12/16-21:08:05.327 5c74 Delete type=0 #3

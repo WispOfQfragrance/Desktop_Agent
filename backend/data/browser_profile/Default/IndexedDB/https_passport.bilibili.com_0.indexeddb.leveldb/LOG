@@ -1,0 +1,43 @@
+2026/12/16-21:08:08.684 154c Creating DB D:\demo\Agent\Desktop_Agent\backend\data\browser_profile\Default\IndexedDB\https_passport.bilibili.com_0.indexeddb.leveldb since it was missing.
+2026/12/16-21:08:08.691 154c Reusing MANIFEST D:\demo\Agent\Desktop_Agent\backend\data\browser_profile\Default\IndexedDB\https_passport.bilibili.com_0.indexeddb.leveldb/MANIFEST-000001
+2026/12/16-21:08:08.884 154c Level-0 table #5: started
+2026/12/16-21:08:08.888 154c Level-0 table #5: 236569 bytes OK
+2026/12/16-21:08:08.891 154c Delete type=0 #3
+2026/12/16-21:08:08.950 3d8c Level-0 table #7: started
+2026/12/16-21:08:08.954 3d8c Level-0 table #7: 234637 bytes OK
+2026/12/16-21:08:08.957 3d8c Delete type=0 #3
+2026/12/16-21:08:08.957 3d8c Delete type=0 #4
+2026/12/16-21:08:09.020 3d8c Level-0 table #9: started
+2026/12/16-21:08:09.024 3d8c Level-0 table #9: 234969 bytes OK
+2026/12/16-21:08:09.027 3d8c Delete type=0 #3
+2026/12/16-21:08:09.027 3d8c Delete type=0 #4
+2026/12/16-21:08:09.027 3d8c Delete type=0 #6
+2026/12/16-21:08:09.079 4100 Level-0 table #11: started
+2026/12/16-21:08:09.083 4100 Level-0 table #11: 178090 bytes OK
+2026/12/16-21:08:09.085 4100 Delete type=0 #3
+2026/12/16-21:08:09.085 4100 Delete type=0 #4
+2026/12/16-21:08:09.085 4100 Delete type=0 #6
+2026/12/16-21:08:09.085 4100 Delete type=0 #8
+2026/12/16-21:08:09.087 4100 Manual compaction at level-0 from '\x00\x02\x00\x00\x00' @ 72057594037927935 : 1 .. '\x00\x03\x00\x00\x00' @ 0 : 0; will stop at '\x00\x02\x01\x02\x03\x00\x00\x00\x00\x00\x00,@' @ 3397 : 1
+2026/12/16-21:08:09.087 4100 Compacting 2@0 + 1@1 files
+2026/12/16-21:08:09.098 4100 Generated table #12@0: 1440 keys, 12612 bytes
+2026/12/16-21:08:09.099 4100 Compacted 2@0 + 1@1 files => 12612 bytes
+2026/12/16-21:08:09.099 4100 compacted to: files[ 0 1 1 0 0 0 0 ]
+2026/12/16-21:08:09.101 4100 Delete type=0 #3
+2026/12/16-21:08:09.101 4100 Delete type=0 #4
+2026/12/16-21:08:09.101 4100 Delete type=0 #6
+2026/12/16-21:08:09.101 4100 Delete type=0 #8
+2026/12/16-21:08:09.101 4100 Delete type=2 #11
+2026/12/16-21:08:09.104 4100 Manual compaction at level-0 from '\x00\x02\x01\x02\x03\x00\x00\x00\x00\x00\x00,@' @ 3397 : 1 .. '\x00\x03\x00\x00\x00' @ 0 : 0; will stop at (end)
+2026/12/16-21:08:09.104 4100 Manual compaction at level-1 from '\x00\x02\x00\x00\x00' @ 72057594037927935 : 1 .. '\x00\x03\x00\x00\x00' @ 0 : 0; will stop at '\x00\x02\x01\x02\x03\x00\x00\x00\x00\x00\x00,@' @ 5979 : 0
+2026/12/16-21:08:09.104 4100 Compacting 1@1 + 1@2 files
+2026/12/16-21:08:09.109 4100 Generated table #13@1: 31 keys, 1075 bytes
+2026/12/16-21:08:09.109 4100 Compacted 1@1 + 1@2 files => 1075 bytes
+2026/12/16-21:08:09.110 4100 compacted to: files[ 0 0 1 0 0 0 0 ]
+2026/12/16-21:08:09.111 4100 Delete type=0 #3
+2026/12/16-21:08:09.111 4100 Delete type=0 #4
+2026/12/16-21:08:09.111 4100 Delete type=0 #6
+2026/12/16-21:08:09.111 4100 Delete type=0 #8
+2026/12/16-21:08:09.111 4100 Delete type=2 #11
+2026/12/16-21:08:09.111 4100 Delete type=2 #12
+2026/12/16-21:08:09.115 4100 Manual compaction at level-1 from '\x00\x02\x01\x02\x03\x00\x00\x00\x00\x00\x00,@' @ 5979 : 0 .. '\x00\x03\x00\x00\x00' @ 0 : 0; will stop at (end)
