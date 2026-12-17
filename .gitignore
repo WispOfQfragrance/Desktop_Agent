@@ -1,3 +1,6 @@
 # Python
 .venv
 backend/data/*
+backend/memory/*
+backend/logs/*
+plan.md
