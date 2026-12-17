@@ -3,4 +3,5 @@
 backend/data/*
 backend/memory/*
 backend/logs/*
+backend/models/*
 plan.md
