@@ -30,6 +30,11 @@ PERSONA_SCHEMA = {
         "name":       {"type": "string", "minLength": 1},
         "avatar":     {"type": "string"},
         "language":   {"type": "string"},
+        "personality": {"type": "string"},
+        "likes": {"type": "string"},
+        "speaking_style": {"type": "string"},
+        "catchphrase": {"type": "string"},
+        "background": {"type": "string"},
         "seed": {
             "type": "array",
             "items": {
@@ -60,6 +65,11 @@ class Persona:
     options_style: Optional[str] = None
     tools_extra: list[str] = field(default_factory=list)
     meta:        dict = field(default_factory=dict)
+    personality: str = ""
+    likes: str = ""
+    speaking_style: str = ""
+    catchphrase: str = ""
+    background: str = ""
 
     # ---- helpers ----
 
@@ -91,4 +101,9 @@ class Persona:
             options_style=data.get("options_style"),
             tools_extra=data.get("tools_extra", []),
             meta=data.get("meta", {}),
+            personality=data.get("personality", ""),
+            likes=data.get("likes", ""),
+            speaking_style=data.get("speaking_style", ""),
+            catchphrase=data.get("catchphrase", ""),
+            background=data.get("background", ""),
         )

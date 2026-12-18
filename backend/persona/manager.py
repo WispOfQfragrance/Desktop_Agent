@@ -110,6 +110,97 @@ class PersonaManager:
         self._save_user()
         return True
 
+    def set_current_profile(
+        self,
+        name: str = "",
+        personality: str = "",
+        likes: str = "",
+        speaking_style: str = "",
+        catchphrase: str = "",
+        background: str = "",
+    ) -> Persona:
+        """修改当前角色的结构化设定(名称/性格/喜好/说话风格/口头禅/背景)。
+
+        当前是内置角色时会创建一个自定义副本并切换过去,内置定义本身不变。
+        """
+        from .schema import Persona as _Persona
+
+        base = self.current
+        new_name = (name or "").strip() or base.name
+        fields = {
+            "personality": (personality or "").strip(),
+            "likes": (likes or "").strip(),
+            "speaking_style": (speaking_style or "").strip(),
+            "catchphrase": (catchphrase or "").strip(),
+            "background": (background or "").strip(),
+        }
+
+        has_fields = any(fields.values())
+        if has_fields:
+            lines = [f"你的名字是「{new_name}」。"]
+            labels = [
+                ("personality", "性格"),
+                ("likes", "喜欢做的事"),
+                ("speaking_style", "说话风格"),
+                ("catchphrase", "口头禅"),
+                ("background", "背景设定"),
+            ]
+            for key, label in labels:
+                if fields[key]:
+                    lines.append(f"【{label}】{fields[key]}")
+            lines.append(
+                "你是用户的桌面助手,可以调用工具帮用户操作电脑、读写文件、截图、拍照识别等。"
+                "遇到不会做的就直说,不要瞎编。"
+            )
+            content = "\n".join(lines)
+        else:
+            base_prompt = base.system_prompt().strip()
+            content = f"你的名字是「{new_name}」。"
+            if base_prompt:
+                content += "\n" + base_prompt
+            else:
+                content += "\n你是用户的桌面助手。"
+
+        seed = [{"role": "system", "content": content}]
+
+        if base.id in self._users:
+            base.name = new_name
+            base.seed = seed
+            for k, v in fields.items():
+                setattr(base, k, v)
+            self._users[base.id] = base
+            self._save_user()
+            logger.info("Updated persona profile → %s (%s)", base.id, new_name)
+            return base
+
+        cid = f"{base.id}_custom"
+        existing = self._users.get(cid)
+        if existing is not None:
+            existing.name = new_name
+            existing.seed = seed
+            for k, v in fields.items():
+                setattr(existing, k, v)
+            self._users[cid] = existing
+            p = existing
+        else:
+            p = _Persona(
+                id=cid,
+                name=new_name,
+                seed=seed,
+                avatar=base.avatar,
+                language=base.language,
+                plan_style=base.plan_style,
+                options_style=base.options_style,
+                tools_extra=list(base.tools_extra),
+                meta={"custom": True, "based_on": base.id},
+                **fields,
+            )
+            self._users[cid] = p
+        self._current_id = cid
+        self._save_user()
+        logger.info("Custom persona profile → %s (%s)", cid, new_name)
+        return p
+
     def delete(self, persona_id: str) -> bool:
         if persona_id in self._builtins:
             logger.error("Cannot delete builtin persona %s", persona_id)

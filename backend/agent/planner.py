@@ -36,6 +36,7 @@ def _build_plan_prompt(names: list[str]) -> str:
 9. 调音量/媒体用 media_control,剪贴板用 clipboard_get/clipboard_set,看窗口用 list_windows
 10. 访问网站/看网页内容用 browser_open 打开(真实可见浏览器,自动保留登录态),再用 browser_read 读取;需要点击/输入/滚动用 browser_click / browser_type / browser_scroll
 11. 用户已登录过的网站(如 B站)直接 browser_open 对应页面即可;未登录时说明需要用户在弹出的浏览器窗口手动登录
+12. 用户要换 Live2D 皮肤/装扮/形象时用 switch_live2d:指定名字就传 {{"name":"..."}};只说"换一个/换个皮肤"就传 {{}};只想看有哪些皮肤就传 {{"list":true}}
 
 规划示例:
 用户:帮我看看桌面有什么图片 → [{{"tool":"search_files","args":{{"pattern":"*.png","path":"C:/Users/Administrator/Desktop"}}}}]
@@ -47,6 +48,9 @@ def _build_plan_prompt(names: list[str]) -> str:
 用户:访问B站用我的账户登录看看有什么消息 → [{{"tool":"browser_open","args":{{"url":"https://message.bilibili.com/"}}}},{{"tool":"browser_read","args":{{"limit":3000}}}}]
 用户:打开我的B站主页 → [{{"tool":"browser_open","args":{{"url":"https://www.bilibili.com/"}}}}]
 用户:拍张照片看看有几个人,把结果文字录到桌面,照片也放桌面 → [{{"tool":"camera_capture","args":{{"path":"C:/Users/Administrator/Desktop/camera_photo.jpg","analyze":true,"result_path":"C:/Users/Administrator/Desktop/camera_result.txt","prompt":"请数清楚这张照片里有几个人,并描述画面中的物体"}}}}]
+用户:换个大肥鱼的皮肤 → [{{"tool":"switch_live2d","args":{{"name":"大肥鱼"}}}}]
+用户:帮我换个皮肤/换个装扮 → [{{"tool":"switch_live2d","args":{{}}}}]
+用户:现在有哪些Live2D皮肤 → [{{"tool":"switch_live2d","args":{{"list":true}}}}]
 
 格式:**只输出 JSON 数组**,不要 markdown,不要前后缀文字:
 [{{"tool": "工具名", "args": {{...}}}}, ...]

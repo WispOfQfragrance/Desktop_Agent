@@ -5,3 +5,5 @@ plan.md
 # 大模型文件
 *.onnx
 backend/models/
+原神/
+大肥鱼-B站/

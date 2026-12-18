@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 from PyQt5.QtCore import QUrl, Qt
-from PyQt5.QtWidgets import QMainWindow, QWidget, QLabel, QVBoxLayout
+from PyQt5.QtGui import QColor
+from PyQt5.QtWidgets import QApplication, QMainWindow, QWidget, QLabel, QVBoxLayout
 
 try:
     from PyQt5.QtWebEngineWidgets import QWebEngineView
@@ -26,8 +27,19 @@ class SettingsWindow(QMainWindow):
         self._url = url
         self._view = None
         self.setWindowTitle("MyAgent — 设置")
-        self.resize(960, 680)
+        self.setMinimumSize(1080, 700)
+        self.resize(1280, 840)
+        self.setStyleSheet("QMainWindow { background: #0f1117; }")
         self.setWindowFlags(self.windowFlags() | Qt.WindowStaysOnTopHint)
+
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            geo = screen.availableGeometry()
+            w = min(1280, max(1080, geo.width() - 160))
+            h = min(840, max(700, geo.height() - 140))
+            self.resize(w, h)
+            self.move(geo.left() + (geo.width() - w) // 2,
+                      geo.top() + (geo.height() - h) // 2)
 
         if _HAS_WEBENGINE:
             self._build_webengine(url if autoload else None)
@@ -37,6 +49,8 @@ class SettingsWindow(QMainWindow):
     def _build_webengine(self, url) -> None:
         view = QWebEngineView(self)
         self._view = view
+        view.setStyleSheet("background: #0f1117;")
+        view.page().setBackgroundColor(QColor("#0f1117"))
         if url:
             view.load(QUrl(url))
         self.setCentralWidget(view)

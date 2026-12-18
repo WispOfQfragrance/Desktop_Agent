@@ -11,13 +11,18 @@
 
 from __future__ import annotations
 import asyncio
+import os
 import sys
 import signal
 from pathlib import Path
 
+# 必须在导入 QtWebEngine / 创建 QApplication 之前设置:
+# 避免在管理员或受限终端环境下 Chromium 渲染进程因沙箱问题启动失败(表现为页面空白)
+os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from PyQt5.QtCore import QThread, pyqtSignal
+from PyQt5.QtCore import QThread, pyqtSignal, Qt, QCoreApplication
 from PyQt5.QtWidgets import QApplication
 
 from utils.logger import get_logger
@@ -50,6 +55,11 @@ class BackendThread(QThread):
 
         config = load_config(config_path)
         port = config.get("ws_port", 8765)
+        try:
+            from agent import live2d as live2d_mod
+            live2d_mod.bind_config(config)
+        except Exception:
+            pass
 
         state_ref: dict = {
             "state": "DORMANT",
@@ -113,11 +123,25 @@ class BackendThread(QThread):
 def main() -> None:
     backend_dir = Path(__file__).resolve().parent
 
-    # ---------- Backend ----------
+    # 单实例保护:避免两个实例抢 8765 端口和 QtWebEngine 缓存,导致模型空白
+    try:
+        import socket
+        _port = int(load_config(backend_dir / "config.yaml").get("ws_port", 8765))
+        _probe = socket.socket()
+        _probe.settimeout(0.3)
+        _busy = _probe.connect_ex(("127.0.0.1", _port)) == 0
+        _probe.close()
+        if _busy:
+            print(f"MyAgent 已在运行(端口 {_port}),请先关闭已有实例再启动。", flush=True)
+            return
+    except Exception:
+        pass
+
     backend = BackendThread(backend_dir)
-    backend.start()
 
     # ---------- PyQt ----------
+    # QWebEngine(Live2D 宠物 / 设置窗口)要求先共享 OpenGL 上下文
+    QCoreApplication.setAttribute(Qt.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
 
@@ -130,10 +154,20 @@ def main() -> None:
     agent_win.show()
     setup_global_hotkeys(agent_win)
 
+    # 让 switch_live2d 工具切换皮肤后通知桌宠立即重载
+    try:
+        from agent import live2d as live2d_mod
+        live2d_mod.set_switch_callback(
+            lambda folder, model_file: agent_win.live2d_skin_changed.emit(folder, model_file)
+        )
+    except Exception as e:
+        logger.warning("Register Live2D switch callback failed: %s", e)
+
     # ---------- Signals ----------
     def on_started(port: int) -> None:
         logger.info("Backend ready on :%d — Agent is live", port)
-        # 后端 ready 后再加载页面并显示设置窗口
+        # 后端 ready 后再加载页面,避免 WebEngine 拿到空页面
+        agent_win.reload_live2d()
         settings_win.load()
         settings_win.show()
         settings_win.raise_()
@@ -141,8 +175,10 @@ def main() -> None:
     def on_failed(err: str) -> None:
         logger.error("Backend failed: %s", err)
 
+    # 先连信号再启动后端线程,避免 started_ok 信号丢失
     backend.started_ok.connect(on_started)
     backend.failed.connect(on_failed)
+    backend.start()
 
     signal.signal(signal.SIGINT, lambda *_: app.quit())
     signal.signal(signal.SIGTERM, lambda *_: app.quit())

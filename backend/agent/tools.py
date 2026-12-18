@@ -524,6 +524,25 @@ async def tool_browser_screenshot(args: dict) -> dict:
         return {"ok": False, "error": str(e)}
 
 
+async def tool_switch_live2d(args: dict) -> dict:
+    """切换桌面 Live2D 角色皮肤 / 查看可用皮肤。"""
+    from agent import live2d as live2d_mod
+    action = str(args.get("action", "") or "").strip().lower()
+    if args.get("list") or action in ("list", "show", "查看", "列表"):
+        models = live2d_mod.discover_models()
+        cur = live2d_mod.current_model(models)
+        return {
+            "ok": True,
+            "current": cur["name"] if cur else None,
+            "available": [
+                {"name": m["name"], "folder": m["folder"], "model_file": m["model_file"]}
+                for m in models
+            ],
+        }
+    query = args.get("name") or args.get("skin") or args.get("model") or ""
+    return live2d_mod.switch_model(str(query))
+
+
 async def tool_browser_close(args: dict) -> dict:
     from agent import browser
     try:
@@ -569,6 +588,7 @@ TOOL_DESCRIPTIONS = {
     "browser_scroll": "滚动当前页面查看更多内容。args: {direction?: 'down'|'up', times?: int(默认3)}",
     "browser_screenshot": "截取当前浏览器页面保存为图片(默认存桌面 browser_时间戳.png)。args: {path?: str}",
     "browser_close": "关闭由 Agent 打开的浏览器窗口。args: {}",
+    "switch_live2d": "切换桌面宠物的 Live2D 皮肤(装扮/模型),或查看可用皮肤。args: {name?: str(皮肤名称,如 '大肥鱼' / '胡桃' / '原神';不填则自动切换到下一套皮肤), list?: bool(仅查看当前及可用皮肤列表)}。返回 {ok, name, folder, model_file, available}。【用户说换皮肤/换装/换个形象/切换live2d/换大肥鱼/有哪些皮肤时用这个】",
 }
 
 TOOL_MAP = {
@@ -611,6 +631,8 @@ TOOL_MAP = {
     "browser_scroll": tool_browser_scroll,
     "browser_screenshot": tool_browser_screenshot,
     "browser_close": tool_browser_close,
+    # Live2D 皮肤
+    "switch_live2d": tool_switch_live2d,
     # 命令
     "run_command": tool_run_command,
 }
@@ -623,6 +645,7 @@ TOOLS_WITH_RESULT = {
     "open_url", "lock_screen", "camera_capture", "describe_image",
     "browser_open", "browser_read", "browser_click", "browser_type",
     "browser_press", "browser_scroll", "browser_screenshot", "browser_close",
+    "switch_live2d",
 }
 
 

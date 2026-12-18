@@ -30,6 +30,7 @@ from typing import Optional, TYPE_CHECKING
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 import uvicorn
 
@@ -177,6 +178,20 @@ class PersonaCreate(BaseModel):
     plan_style: Optional[str] = None
     options_style: Optional[str] = None
     tools_extra: list[str] = []
+    personality: str = ""
+    likes: str = ""
+    speaking_style: str = ""
+    catchphrase: str = ""
+    background: str = ""
+
+
+class PersonaProfile(BaseModel):
+    name: str = ""
+    personality: str = ""
+    likes: str = ""
+    speaking_style: str = ""
+    catchphrase: str = ""
+    background: str = ""
 
 
 class ChatRequest(BaseModel):
@@ -187,6 +202,11 @@ class ChatRequest(BaseModel):
 class ToolRequest(BaseModel):
     tool: str
     args: dict = {}
+
+
+class Live2DSwitchRequest(BaseModel):
+    folder: str = ""
+    name: str = ""
 
 
 # ---------- App ----------
@@ -214,6 +234,35 @@ def make_app(
     if console_dir and Path(console_dir).exists():
         app.mount("/static", StaticFiles(directory=str(console_dir)), name="static")
         logger.info("Serving static files from %s at /static/", console_dir)
+
+    # Live2D 模型资源:/live2d-model/<目录名>/<文件路径>
+    # 动态读取 Desktop_Agent 下所有含 *.model3.json 的模型目录,支持运行时切换皮肤
+    @app.get("/live2d-model/{folder}/{file_path:path}")
+    async def live2d_model_asset(folder: str, file_path: str):
+        root_dir = Path(__file__).resolve().parent.parent.parent.resolve()
+        target_dir = (root_dir / folder).resolve()
+        try:
+            target_dir.relative_to(root_dir)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="Model not found")
+        if not target_dir.is_dir() or not any(target_dir.glob("*.model3.json")):
+            raise HTTPException(status_code=404, detail="Model not found")
+        file_path = file_path.replace("\\", "/")
+        target_file = (target_dir / file_path).resolve()
+        try:
+            target_file.relative_to(target_dir)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="File not found")
+        if not target_file.is_file():
+            raise HTTPException(status_code=404, detail="File not found")
+        return FileResponse(str(target_file))
+
+    try:
+        from agent.live2d import discover_models
+        _models = discover_models()
+        logger.info("Live2D models available: %s", [m["folder"] for m in _models])
+    except Exception as e:
+        logger.warning("Scan Live2D models failed: %s", e)
 
     # ------- WebSocket state -------
     ws_lock = asyncio.Lock()
@@ -252,6 +301,29 @@ def make_app(
             "ws_connected": len(ws_clients) > 0,
             "ws_clients": len(ws_clients),
         }
+
+    # ---------- Live2D 皮肤 ----------
+
+    @app.get("/api/live2d/models")
+    async def live2d_models():
+        from agent import live2d as live2d_mod
+        models = live2d_mod.discover_models()
+        cur = live2d_mod.current_model(models)
+        return {
+            "current": cur["folder"] if cur else "",
+            "models": [
+                {"name": m["name"], "folder": m["folder"], "model_file": m["model_file"]}
+                for m in models
+            ],
+        }
+
+    @app.post("/api/live2d/switch")
+    async def live2d_switch(req: Live2DSwitchRequest):
+        from agent import live2d as live2d_mod
+        res = live2d_mod.switch_model(req.name or req.folder)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "切换 Live2D 皮肤失败"))
+        return res
 
     @app.get("/api/config")
     async def get_config():
@@ -296,6 +368,23 @@ def make_app(
         state_ref["session_id"] = sid
         return {"ok": True, "current": persona_mgr.current.to_dict()}
 
+    @app.put("/api/persona/profile")
+    async def update_profile(req: PersonaProfile):
+        if not any([
+            req.name.strip(), req.personality.strip(), req.likes.strip(),
+            req.speaking_style.strip(), req.catchphrase.strip(), req.background.strip(),
+        ]):
+            raise HTTPException(status_code=400, detail="请至少填写一项角色设定")
+        p = persona_mgr.set_current_profile(
+            name=req.name,
+            personality=req.personality,
+            likes=req.likes,
+            speaking_style=req.speaking_style,
+            catchphrase=req.catchphrase,
+            background=req.background,
+        )
+        return p.to_dict()
+
     @app.post("/api/persona")
     async def create_persona(req: PersonaCreate):
         from persona.schema import Persona
@@ -309,6 +398,11 @@ def make_app(
             options_style=req.options_style,
             tools_extra=req.tools_extra,
             meta={"custom": True},
+            personality=req.personality,
+            likes=req.likes,
+            speaking_style=req.speaking_style,
+            catchphrase=req.catchphrase,
+            background=req.background,
         )
         ok = persona_mgr.add(p)
         if not ok:
@@ -328,6 +422,11 @@ def make_app(
             options_style=req.options_style,
             tools_extra=req.tools_extra,
             meta={"custom": True},
+            personality=req.personality,
+            likes=req.likes,
+            speaking_style=req.speaking_style,
+            catchphrase=req.catchphrase,
+            background=req.background,
         )
         ok = persona_mgr.update(p)
         if not ok:
@@ -399,6 +498,8 @@ def make_app(
             # 浏览器
             "b站", "bilibili", "浏览器", "登录", "网站", "访问", "页面", "刷新",
             "点击", "输入框", "搜索框", "知乎", "微博", "抖音", "淘宝",
+            # Live2D 皮肤
+            "皮肤", "装扮", "换装", "造型", "形象", "live2d", "模型", "大肥鱼", "原神", "胡桃",
         ])
 
         plan = None

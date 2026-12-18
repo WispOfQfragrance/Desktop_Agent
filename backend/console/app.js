@@ -7,6 +7,7 @@ let config = {};
 let personas = [];
 let currentPersonaId = null;
 let currentPersona = null;
+let live2dModelsData = { current: "", models: [] };
 
 // ================================================================
 // Boot
@@ -38,6 +39,7 @@ async function boot() {
     personas = per;
     currentPersona = cur;
     currentPersonaId = cur?.id ?? per[0]?.id;
+    applyAppearance(config);
 
     document.getElementById("boot").remove();
     document.getElementById("rail").hidden = false;
@@ -82,9 +84,10 @@ async function render() {
   wirePage(first);
 }
 
-function renderPage(page) {
+async function renderPage(page) {
   switch (page) {
     case "chat":     return renderChat();
+    case "habits":   return await renderHabits();
     case "tools":    return renderTools();
     case "common":   return renderCommon();
     case "persona":  return renderPersona();
@@ -96,6 +99,7 @@ function renderPage(page) {
 
 function wirePage(page) {
   if (page === "chat")    wireChat();
+  if (page === "habits")  wireHabits();
   if (page === "tools")   wireTools();
   if (page === "common")  wireCommon();
   if (page === "persona") wirePersona();
@@ -216,6 +220,236 @@ function escapeHtml(s) {
   return s.replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 }
 
+// ---------- 习惯 ----------
+async function renderHabits() {
+  try {
+    live2dModelsData = await fetchJSON(`${API}/api/live2d/models`, 2);
+  } catch (e) { /* 使用上一次缓存 */ }
+  const skinModels = live2dModelsData.models || [];
+  const curSkin = live2dModelsData.current || "";
+  const style = config.bubble_style || "pink";
+  const styleOpt = (val, label) => `
+    <div class="style-opt ${style === val ? "active" : ""}" data-style="${val}">
+      <span class="swatch ${val}"></span>${label}
+    </div>`;
+  const positions = [
+    ["bottom-right", "右下角"], ["bottom-left", "左下角"],
+    ["top-right", "右上角"], ["top-left", "左上角"], ["center", "屏幕中间"],
+  ];
+  const scale = Number(config.ui_scale ?? 1.28);
+  const iconPx = Number(config.ui_icon_px ?? 22);
+  const font = config.ui_font || "Noto Sans SC";
+  const fonts = [
+    ["Noto Sans SC", "Noto Sans SC(思源黑体,推荐)"],
+    ["Microsoft YaHei UI", "微软雅黑"],
+    ["DengXian", "等线"],
+    ["SimHei", "黑体"],
+    ["SimSun", "宋体"],
+  ];
+  return `
+    <h1>习惯</h1>
+    <p class="page-desc">设置桌面宠物的互动习惯与外观偏好,保存后写入配置文件;界面外观会立即生效,其余习惯重启应用生效。</p>
+
+    <div class="habit-grid">
+      <div class="habit-card wide">
+        <div class="habit-head">
+          <div class="habit-title"><span class="emoji">🎨</span>界面外观</div>
+        </div>
+        <div class="habit-desc">调整控制台字体、整体缩放和图标大小,拖动滑块即可实时预览。</div>
+        <div class="appearance-grid">
+          <div class="appearance-item">
+            <div class="field-label">字体</div>
+            <div class="inputs">
+              <select id="h-font">
+                ${fonts.map(([v, l]) => `<option value="${v}" ${font === v ? "selected" : ""}>${l}</option>`).join("")}
+              </select>
+            </div>
+          </div>
+          <div class="appearance-item">
+            <div class="field-label">整体缩放</div>
+            <div class="range-row">
+              <input type="range" id="h-scale" min="0.85" max="1.7" step="0.01" value="${scale}">
+              <div class="range-val" id="h-scale-val">${scale.toFixed(2)}×</div>
+            </div>
+          </div>
+          <div class="appearance-item">
+            <div class="field-label">图标大小</div>
+            <div class="range-row">
+              <input type="range" id="h-icon" min="14" max="36" step="1" value="${iconPx}">
+              <div class="range-val" id="h-icon-val">${iconPx} px</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="habit-card wide">
+        <div class="habit-head">
+          <div class="habit-title"><span class="emoji">👗</span>Live2D 皮肤装扮</div>
+        </div>
+        <div class="habit-desc">选择桌宠的 Live2D 形象,点击卡片立即切换并生效,无需重启。</div>
+        <div class="skin-grid" id="h-skin-grid">
+          ${skinModels.length ? skinModels.map(m => `
+            <div class="skin-opt ${m.folder === curSkin ? "active" : ""}"
+                 data-folder="${escapeHtml(m.folder)}" data-name="${escapeHtml(m.name)}">
+              <div class="skin-avatar">${escapeHtml((m.name || "?").slice(0, 1))}</div>
+              <div class="skin-info">
+                <div class="skin-name">${escapeHtml(m.name)}</div>
+                <div class="skin-folder">${escapeHtml(m.folder)}</div>
+              </div>
+              <div class="skin-state">${m.folder === curSkin ? "使用中" : "点击切换"}</div>
+            </div>
+          `).join("") : '<div class="hint">暂未发现 Live2D 模型</div>'}
+        </div>
+      </div>
+
+      <div class="habit-card">
+        <div class="habit-head">
+          <div class="habit-title"><span class="emoji">😴</span>闲置睡觉</div>
+        </div>
+        <div class="habit-desc">一段时间没有操作后,角色会进入休息姿态。</div>
+        <div class="range-row">
+          <input type="range" id="h-sleep" min="2" max="60" step="1"
+                 value="${Number(config.idle_sleep_s ?? 6)}">
+          <div class="range-val" id="h-sleep-val">${Number(config.idle_sleep_s ?? 6)} 秒</div>
+        </div>
+      </div>
+
+      <div class="habit-card">
+        <div class="habit-head">
+          <div class="habit-title"><span class="emoji">🖱️</span>按钮唤醒距离</div>
+        </div>
+        <div class="habit-desc">鼠标离角色多近时浮现工具栏,数值越大越容易触发。</div>
+        <div class="range-row">
+          <input type="range" id="h-hover" min="30" max="220" step="5"
+                 value="${Number(config.hover_pixels ?? 80)}">
+          <div class="range-val" id="h-hover-val">${Number(config.hover_pixels ?? 80)} px</div>
+        </div>
+      </div>
+
+      <div class="habit-card" style="grid-column: 1 / -1">
+        <div class="habit-head">
+          <div class="habit-title"><span class="emoji">💬</span>说话气泡风格</div>
+        </div>
+        <div class="habit-desc">调整角色说话时气泡的配色。</div>
+        <div class="style-choice" id="h-style-choice">
+          ${styleOpt("pink", "樱花粉")}
+          ${styleOpt("white", "奶霜白")}
+          ${styleOpt("dark", "夜空黑")}
+        </div>
+      </div>
+
+      <div class="habit-card">
+        <div class="habit-head">
+          <div class="habit-title"><span class="emoji">⏱️</span>气泡显示时长</div>
+        </div>
+        <div class="habit-desc">设为 0 时气泡会一直停留,直到下一次对话或拖拽。</div>
+        <div class="range-row">
+          <input type="range" id="h-bubble" min="0" max="30" step="1"
+                 value="${Number(config.bubble_duration ?? 8)}">
+          <div class="range-val" id="h-bubble-val">${Number(config.bubble_duration ?? 8)} 秒</div>
+        </div>
+      </div>
+
+      <div class="habit-card">
+        <div class="habit-head">
+          <div class="habit-title"><span class="emoji">📍</span>默认位置</div>
+        </div>
+        <div class="habit-desc">应用启动时角色出现的屏幕位置。</div>
+        <div class="inputs">
+          <select id="h-position">
+            ${positions.map(([v, l]) =>
+              `<option value="${v}" ${ (config.window_position || "bottom-right") === v ? "selected" : ""}>${l}</option>`
+            ).join("")}
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="btn-row">
+      <button class="btn" id="save-habits">保存习惯</button>
+      <span class="tip">保存后重启应用生效</span>
+    </div>
+  `;
+}
+
+function wireHabits() {
+  const rootStyle = document.documentElement.style;
+  const bindRange = (id, valId, fmt, onInput) => {
+    const el = document.getElementById(id);
+    const out = document.getElementById(valId);
+    if (!el || !out) return;
+    el.addEventListener("input", () => {
+      out.textContent = fmt(el.value);
+      if (onInput) onInput(el.value);
+    });
+  };
+  bindRange("h-scale", "h-scale-val", v => `${Number(v).toFixed(2)}×`,
+    v => rootStyle.setProperty("--ui-scale", String(Number(v))));
+  bindRange("h-icon", "h-icon-val", v => `${v} px`,
+    v => rootStyle.setProperty("--ui-icon", `${Number(v)}px`));
+  bindRange("h-sleep", "h-sleep-val", v => `${v} 秒`);
+  bindRange("h-hover", "h-hover-val", v => `${v} px`);
+  bindRange("h-bubble", "h-bubble-val", v => Number(v) === 0 ? "常驻" : `${v} 秒`);
+
+  document.getElementById("h-font")?.addEventListener("change", (e) => {
+    rootStyle.setProperty("--ui-font", `"${e.target.value}"`);
+  });
+
+  document.querySelectorAll("#h-style-choice .style-opt").forEach(opt => {
+    opt.addEventListener("click", () => {
+      document.querySelectorAll("#h-style-choice .style-opt").forEach(o => o.classList.remove("active"));
+      opt.classList.add("active");
+    });
+  });
+
+  // Live2D 皮肤:点击立即切换
+  document.querySelectorAll("#h-skin-grid .skin-opt").forEach(opt => {
+    opt.addEventListener("click", async () => {
+      const folder = opt.dataset.folder;
+      if (opt.classList.contains("active")) return;
+      try {
+        const r = await fetch(`${API}/api/live2d/switch`, {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({ folder }),
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          toast(`切换失败: ${data.detail || r.status}`, "err");
+          return;
+        }
+        live2dModelsData.current = data.folder || folder;
+        document.querySelectorAll("#h-skin-grid .skin-opt").forEach(o => {
+          const isActive = o.dataset.folder === live2dModelsData.current;
+          o.classList.toggle("active", isActive);
+          const st = o.querySelector(".skin-state");
+          if (st) st.textContent = isActive ? "使用中" : "点击切换";
+        });
+        toast(`已切换皮肤: ${data.name || opt.dataset.name}`, "ok");
+      } catch (e) {
+        toast(`切换失败: ${e.message}`, "err");
+      }
+    });
+  });
+
+  document.getElementById("save-habits")?.addEventListener("click", async () => {
+    const selected = document.querySelector("#h-style-choice .style-opt.active");
+    const patch = {
+      ui_scale:        Number(document.getElementById("h-scale").value),
+      ui_icon_px:      Number(document.getElementById("h-icon").value),
+      ui_font:         document.getElementById("h-font").value,
+      idle_sleep_s:    Number(document.getElementById("h-sleep").value),
+      hover_pixels:    Number(document.getElementById("h-hover").value),
+      bubble_style:    selected?.dataset.style || "pink",
+      bubble_duration: Number(document.getElementById("h-bubble").value),
+      window_position: document.getElementById("h-position").value,
+    };
+
+    await patchConfig(patch, false);
+    toast("已保存:界面外观立即生效,其他习惯重启后生效", "ok");
+  });
+}
+
 // ---------- 常用 ----------
 function renderCommon() {
   return `
@@ -287,18 +521,53 @@ function wireCommon() {
 
 // ---------- Persona ----------
 function renderPersona() {
+  const p = currentPersona || {};
+  const field = (id, label, key, placeholder, multiline = false) => `
+    <div class="profile-row">
+      <div class="profile-key">${label}</div>
+      <div class="profile-val">
+        ${multiline
+          ? `<textarea id="${id}" rows="2" placeholder="${placeholder}">${escapeHtml(p[key] || "")}</textarea>`
+          : `<input type="text" id="${id}" placeholder="${placeholder}" value="${escapeHtml(p[key] || "")}">`}
+      </div>
+    </div>`;
   return `
     <h1>Persona</h1>
-    <p class="page-desc">选一个角色,决定 Agent 说话的风格。</p>
+    <p class="page-desc">选一个角色,并在下方表格里填写当前角色的详细设定。</p>
+
     <div class="persona-list">
-      ${personas.map(p => `
-        <div class="persona-card ${p.id===currentPersonaId?"active":""}" data-id="${p.id}">
-          <div class="pname">${p.name}${p.meta?.builtin ? '<span class="badge builtin">内置</span>' : '<span class="badge">自定义</span>'}</div>
-          <div class="pid">${p.id}</div>
+      ${personas.map(per => `
+        <div class="persona-card ${per.id===currentPersonaId?"active":""}" data-id="${per.id}">
+          <div class="pname">${escapeHtml(per.name)}${per.meta?.builtin ? '<span class="badge builtin">内置</span>' : '<span class="badge">自定义</span>'}</div>
+          <div class="pid">${per.id}</div>
         </div>
       `).join("")}
     </div>
+
+    <div class="section-title">角色设定表 · ${escapeHtml(p.name || "")}</div>
+    <div class="profile-table">
+      <div class="profile-row profile-head">
+        <div class="profile-key">设定项</div>
+        <div class="profile-val">内容(按你的喜好填写,保存后立即用于对话与规划)</div>
+      </div>
+      ${field("p-name", "角色名称", "name", "例如:胡桃")}
+      ${field("p-personality", "性格特点", "personality", "例如:古灵精怪、嘴硬心软、有点小傲娇")}
+      ${field("p-likes", "喜欢做的事", "likes", "例如:写诗、捉弄人、喝茶、研究机关术")}
+      ${field("p-speaking", "说话风格", "speaking_style", "例如:说话简短活泼,偶尔用夸张语气,喜欢自称本堂主")}
+      ${field("p-catchphrase", "口头禅", "catchphrase", "例如:诶嘿~ / 往生堂大酬宾~")}
+      ${field("p-background", "背景设定", "background", "例如:来自璃月的往生堂堂主,平时住在用户电脑桌面上", true)}
+    </div>
+    <div class="btn-row">
+      <button class="btn" id="save-persona-profile">保存角色设定</button>
+      <span class="tip">保存会基于当前角色创建自定义角色并切换过去</span>
+    </div>
   `;
+}
+
+async function _rerenderPersona() {
+  const main = document.getElementById("main");
+  main.innerHTML = await renderPersona();
+  wirePersona();
 }
 
 function wirePersona() {
@@ -313,13 +582,47 @@ function wirePersona() {
         currentPersonaId = id;
         const sel = personas.find(p => p.id === id);
         currentPersona = sel || currentPersona;
-        document.querySelectorAll(".persona-card").forEach(c => c.classList.remove("active"));
-        card.classList.add("active");
         toast("已切换", "ok");
+        await _rerenderPersona();
       } else {
         toast("切换失败", "err");
       }
     });
+  });
+
+  document.getElementById("save-persona-profile")?.addEventListener("click", async () => {
+    const payload = {
+      name:         document.getElementById("p-name").value.trim(),
+      personality:  document.getElementById("p-personality").value.trim(),
+      likes:        document.getElementById("p-likes").value.trim(),
+      speaking_style: document.getElementById("p-speaking").value.trim(),
+      catchphrase:  document.getElementById("p-catchphrase").value.trim(),
+      background:   document.getElementById("p-background").value.trim(),
+    };
+    if (!Object.values(payload).some(v => v)) {
+      toast("请至少填写一项角色设定", "err");
+      return;
+    }
+    try {
+      const r = await fetch(`${API}/api/persona/profile`, {
+        method: "PUT", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload),
+      });
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({}));
+        toast(`保存失败: ${err.detail || r.status}`, "err");
+        return;
+      }
+      const updated = await r.json();
+      currentPersona = updated;
+      currentPersonaId = updated.id;
+      const idx = personas.findIndex(x => x.id === updated.id);
+      if (idx >= 0) personas[idx] = updated; else personas.push(updated);
+      toast("角色设定已保存并生效", "ok");
+      await _rerenderPersona();
+    } catch (e) {
+      toast(`保存失败: ${e.message}`, "err");
+    }
   });
 }
 
@@ -568,6 +871,16 @@ function wireAbout() {}
 // Helpers
 // ================================================================
 
+function applyAppearance(cfg) {
+  const s = document.documentElement.style;
+  const scale = Number(cfg.ui_scale ?? 1.28);
+  const icon = Number(cfg.ui_icon_px ?? 22);
+  const font = cfg.ui_font || "Noto Sans SC";
+  s.setProperty("--ui-scale", String(Number.isFinite(scale) ? scale : 1.28));
+  s.setProperty("--ui-icon", `${Number.isFinite(icon) ? icon : 22}px`);
+  s.setProperty("--ui-font", `"${font}"`);
+}
+
 async function patchConfig(patch, showToast = true) {
   try {
     const resp = await fetch(`${API}/api/config`, {
@@ -576,6 +889,7 @@ async function patchConfig(patch, showToast = true) {
     });
     if (resp.ok) {
       Object.assign(config, patch);
+      applyAppearance(config);
       if (showToast) toast("已保存", "ok");
     } else {
       toast(`保存失败: ${resp.status}`, "err");

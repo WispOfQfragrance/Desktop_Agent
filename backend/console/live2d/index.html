@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Live2D Pet</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<script src="pixi.min.js"></script>
+<script src="live2dcubismcore.min.js"></script>
+<script src="cubism4.min.js"></script>
+<script>
+(function () {
+  const params = new URLSearchParams(location.search);
+  const MODEL_URL = params.get('model') || '/live2d-model/%E5%8E%9F%E7%A5%9E/Hu%20Tao.model3.json';
+
+  let app = null, model = null, core = null;
+  let state = 'idle';
+  let baseScale = 1, baseX = 0, baseY = 0, modelW = 0, modelH = 0;
+  let lookX = 0, lookY = 0, lookStamp = 0;
+
+  // 当前平滑后的参数值
+  const cur = {
+    angleX: 0, angleY: 0, angleZ: 0, bodyX: 0, breath: 0.5,
+    eyeOpen: 1, eyeSmile: 0.15, eyeBallX: 0, eyeBallY: 0,
+    mouthForm: 0.15, mouthOpen: 0, pulse: 0,
+  };
+
+  window.l2dSetState = function (name) {
+    state = name || 'idle';
+  };
+  window.l2dLook = function (x, y) {
+    lookX = Math.max(-1, Math.min(1, Number(x) || 0));
+    lookY = Math.max(-1, Math.min(1, Number(y) || 0));
+    lookStamp = performance.now();
+  };
+
+  function setParam(id, value) {
+    try { core.setParameterValueById(id, value); } catch (e) { /* ignore */ }
+  }
+
+  function viewSize() {
+    // WebEngine 刚创建时窗口尺寸可能还没稳定为 0,兜底用 360
+    const w = Math.max(1, Math.round(window.innerWidth) || 360);
+    const h = Math.max(1, Math.round(window.innerHeight) || 360);
+    return [w, h];
+  }
+
+  function fit() {
+    if (!model) return;
+    const sw = app.screen.width, sh = app.screen.height;
+    if (sw <= 1 || sh <= 1) return;
+    baseScale = Math.min(sw / modelW, sh / modelH);
+    baseX = (sw - modelW * baseScale) / 2;
+    baseY = sh - modelH * baseScale;
+  }
+
+  function resizeToWindow() {
+    if (!app) return;
+    const [w, h] = viewSize();
+    if (app.renderer.screen.width !== w || app.renderer.screen.height !== h) {
+      app.renderer.resize(w, h);
+    }
+    fit();
+  }
+
+  (async function init() {
+    try {
+      const [vx, vy] = viewSize();
+      app = new PIXI.Application({
+        view: document.getElementById('canvas'),
+        transparent: true,
+        antialias: true,
+        width: vx,
+        height: vy,
+        resolution: window.devicePixelRatio || 1,
+        autoDensity: true,
+        backgroundAlpha: 0,
+      });
+      PIXI.live2d.Live2DModel.registerTicker(PIXI.Ticker);
+      model = await PIXI.live2d.Live2DModel.from(MODEL_URL, {
+        autoInteract: false,
+        // 关闭自动更新,下面由我们自己的 ticker 在设置完参数后手动调用 model.update,
+        // 避免内置眨眼逻辑覆盖睡眠时的闭眼参数
+        autoUpdate: false,
+      });
+      app.stage.addChild(model);
+      // 关闭模型自带的自动眨眼,改由 JS 自己控制眼睛开合
+      try { model.internalModel.eyeBlink = null; } catch (e) { /* ignore */ }
+      core = model.internalModel.coreModel;
+      modelW = model.internalModel.width;
+      modelH = model.internalModel.height;
+      resizeToWindow();
+
+      app.renderer.on('resize', fit);
+      window.addEventListener('resize', resizeToWindow);
+      if (window.ResizeObserver) {
+        new ResizeObserver(resizeToWindow).observe(document.body);
+      }
+
+      app.ticker.add(function (delta) {
+        const [vw, vh] = viewSize();
+        if (app.screen.width !== vw || app.screen.height !== vh) {
+          app.renderer.resize(vw, vh);
+          fit();
+        }
+        const dt = Math.min((delta || 1) / 60, 0.1);
+        const t = performance.now() / 1000;
+        const now = performance.now();
+
+        const sway = Math.sin(t * 0.9);
+        const lookActive = (now - lookStamp) < 2800;
+        const lx = lookActive ? lookX : 0;
+        const ly = lookActive ? lookY : 0;
+
+        // 默认 idle
+        const tgt = {
+          angleX: lx * 18 + sway * 4,
+          angleY: -ly * 12 + Math.sin(t * 1.3) * 2,
+          angleZ: sway * 2.5,
+          bodyX: lx * 5 + sway * 1.5,
+          breath: 0.5 + Math.sin(t * 1.6) * 0.5,
+          eyeOpen: 1,
+          eyeSmile: 0.15,
+          eyeBallX: lx * 0.85,
+          eyeBallY: -ly * 0.65,
+          mouthForm: 0.15,
+          mouthOpen: Math.max(0, Math.sin(t * 0.7) * 0.05),
+          pulse: 0,
+        };
+
+        if (state === 'sleep') {
+          tgt.angleY = -8;
+          tgt.angleZ = 8;
+          tgt.bodyX = Math.sin(t * 0.4) * 1.5;
+          tgt.breath = 0.5 + Math.sin(t * 0.9) * 0.5;
+          tgt.eyeOpen = 0;
+          tgt.eyeSmile = 0;
+          tgt.eyeBallX = 0;
+          tgt.eyeBallY = 0;
+          tgt.mouthForm = 0.1;
+          tgt.mouthOpen = 0;
+        } else if (state === 'drag' || state === 'pat') {
+          tgt.angleZ = 4 + Math.sin(t * 3) * 4;
+          tgt.angleY = -4 + Math.sin(t * 2) * 1.5;
+          tgt.eyeSmile = 0.55;
+          tgt.mouthForm = 0.45;
+          tgt.mouthOpen = 0.08 + Math.max(0, Math.sin(t * 4)) * 0.12;
+          tgt.pulse = 0.015 + Math.sin(t * 4) * 0.012;
+        } else if (state === 'thinking' || state === 'working') {
+          const working = state === 'working';
+          tgt.angleX = lx * 8;
+          tgt.angleY = (working ? 3 : 7) + Math.sin(t * (working ? 4.5 : 1.1)) * (working ? 2.5 : 1.5);
+          tgt.angleZ = working ? Math.sin(t * 2.2) * 3 : -5;
+          tgt.eyeBallY = 0.55;
+          tgt.eyeSmile = 0.05;
+          tgt.mouthForm = 0.02;
+          tgt.mouthOpen = 0.03;
+          tgt.bodyX = sway * 2;
+        } else if (state === 'happy' || state === 'shy') {
+          const shy = state === 'shy';
+          tgt.angleZ = (shy ? 5 : 3) + Math.sin(t * 2.6) * (shy ? 1.5 : 2.5);
+          tgt.angleY = -2 + Math.sin(t * 2.2) * 1.5;
+          tgt.eyeSmile = shy ? 0.5 : 0.9;
+          tgt.mouthForm = shy ? 0.4 : 0.95;
+          tgt.mouthOpen = shy ? 0.04 : (0.1 + Math.max(0, Math.sin(t * 9)) * 0.28);
+          tgt.pulse = shy ? 0.008 : (0.018 + Math.sin(t * 6) * 0.012);
+          tgt.bodyX = sway * 2;
+        } else if (state === 'angry') {
+          tgt.angleZ = -3 + Math.sin(t * 5) * 1.5;
+          tgt.eyeSmile = 0;
+          tgt.mouthForm = -0.6;
+          tgt.mouthOpen = 0.05;
+          tgt.pulse = 0.01 + Math.abs(Math.sin(t * 8)) * 0.01;
+        }
+
+        const a = 1 - Math.exp(-dt * 7);
+        for (const k in cur) {
+          cur[k] += (tgt[k] - cur[k]) * a;
+        }
+
+        // 眨眼:约每 4.2 秒眨一次(睡眠时被 eyeOpen=0 覆盖)
+        let blink = 1;
+        const cyc = (t + 0.7) % 4.2;
+        if (cyc > 4.0) {
+          blink = Math.abs((cyc - 4.0) / 0.2 * 2 - 1);
+        }
+        const eye = cur.eyeOpen * blink;
+
+        setParam('ParamAngleX', cur.angleX);
+        setParam('ParamAngleY', cur.angleY);
+        setParam('ParamAngleZ', cur.angleZ);
+        setParam('ParamBodyAngleX', cur.bodyX);
+        setParam('ParamBreath', cur.breath);
+        setParam('ParamEyeLOpen', eye);
+        setParam('ParamEyeROpen', eye);
+        setParam('ParamEyeLSmile', cur.eyeSmile);
+        setParam('ParamEyeRSmile', cur.eyeSmile);
+        // 部分模型(如大肥鱼)使用单个 ParamEyeSmile
+        setParam('ParamEyeSmile', cur.eyeSmile);
+        setParam('ParamEyeBallX', cur.eyeBallX);
+        setParam('ParamEyeBallY', cur.eyeBallY);
+        setParam('ParamMouthForm', cur.mouthForm);
+        setParam('ParamMouthOpenY', cur.mouthOpen);
+
+        // 参数设置完后手动更新模型(单帧),保证闭眼等参数不会被覆盖
+        try { model.update(delta); } catch (e) { /* ignore */ }
+
+        // 缩放脉冲:以底边中点为锚点,看起来像轻微弹跳/呼吸
+        const s = baseScale * (1 + cur.pulse);
+        model.scale.set(s);
+        model.x = baseX - modelW * baseScale * cur.pulse / 2;
+        model.y = baseY - modelH * baseScale * cur.pulse;
+      });
+
+      window.__model = model;
+      window.__ready = true;
+      console.log('L2D_LOADED');
+    } catch (e) {
+      window.__error = String((e && e.stack) || e);
+      console.error('L2D_ERROR', e);
+    }
+  })();
+})();
+</script>
+</body>
+</html>
