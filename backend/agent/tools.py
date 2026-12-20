@@ -56,7 +56,7 @@ async def tool_open_app(args: dict) -> bool:
     if not name:
         return False
     try:
-        subprocess.Popen([name], shell=True)
+        subprocess.Popen([name], shell=True, env=_venv_env())
         return True
     except Exception as e:
         logger.error("open_app failed: %s", e)
@@ -126,9 +126,21 @@ async def tool_write_file(args: dict) -> bool:
     content = str(args.get("content", ""))
     if not path:
         return False
+    old_text = None
+    try:
+        from agent import reviews as _reviews
+        old_text = _reviews.read_text_for_diff(path)
+    except Exception:
+        old_text = None
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         f.write(content)
+    try:
+        if old_text is not None:
+            from agent import reviews as _reviews
+            _reviews.record_change(path, old_text, content)
+    except Exception as e:
+        logger.warning("Record review failed: %s", e)
     logger.info("Write file: %s (%d bytes)", path, len(content))
     return True
 
@@ -139,8 +151,21 @@ async def tool_append_file(args: dict) -> bool:
     content = str(args.get("content", ""))
     if not path:
         return False
+    old_text = None
+    try:
+        from agent import reviews as _reviews
+        old_text = _reviews.read_text_for_diff(path)
+    except Exception:
+        old_text = None
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "a", encoding="utf-8") as f:
         f.write(content)
+    try:
+        if old_text is not None:
+            from agent import reviews as _reviews
+            _reviews.record_change(path, old_text, old_text + content)
+    except Exception as e:
+        logger.warning("Record review failed: %s", e)
     logger.info("Append file: %s", path)
     return True
 
@@ -194,6 +219,17 @@ async def tool_delete_file(args: dict) -> bool:
     return True
 
 
+def _venv_env() -> dict:
+    """构造优先使用项目 .venv Python 的子进程环境变量。"""
+    import sys
+    env = os.environ.copy()
+    exe_dir = Path(sys.executable).resolve().parent
+    env["VIRTUAL_ENV"] = str(exe_dir.parent)
+    env["PATH"] = str(exe_dir) + os.pathsep + env.get("PATH", "")
+    env.pop("PYTHONPATH", None)
+    return env
+
+
 async def tool_run_command(args: dict) -> dict:
     """运行 shell 命令。
     args: {command: str, timeout: int(默认10)}
@@ -208,6 +244,7 @@ async def tool_run_command(args: dict) -> dict:
             cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=_venv_env(),
         )
         try:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
@@ -281,8 +318,22 @@ async def tool_write_document(args: dict) -> dict:
         content = "\n".join(str(x) for x in content)
     content = str(content)
     title = str(args.get("title") or "")
+    old_text = None
+    try:
+        from agent import reviews as _reviews
+        old_text = _reviews.read_text_for_diff(path)
+    except Exception:
+        old_text = None
     try:
         real = await asyncio.to_thread(write_document, path, content, title)
+        try:
+            if old_text is not None:
+                from agent import reviews as _reviews
+                new_text = _reviews.read_text_for_diff(real)
+                if new_text is not None:
+                    _reviews.record_change(real, old_text, new_text)
+        except Exception as e:
+            logger.warning("Record review failed: %s", e)
         logger.info("Document written: %s", real)
         return {"ok": True, "path": real}
     except Exception as e:
@@ -319,8 +370,22 @@ async def tool_write_code(args: dict) -> dict:
         code = "\n".join(str(x) for x in code)
     code = str(code)
     run = bool(args.get("run", False))
+    old_text = None
+    try:
+        from agent import reviews as _reviews
+        old_text = _reviews.read_text_for_diff(path)
+    except Exception:
+        old_text = None
     try:
         info = await asyncio.to_thread(write_code_document, path, code, run)
+        try:
+            if old_text is not None:
+                from agent import reviews as _reviews
+                new_text = _reviews.read_text_for_diff(info["path"])
+                if new_text is not None:
+                    _reviews.record_change(info["path"], old_text, new_text)
+        except Exception as e:
+            logger.warning("Record review failed: %s", e)
         logger.info("Code written: %s (syntax_ok=%s)", info["path"], info["syntax_ok"])
         return {"ok": True, **info}
     except Exception as e:

@@ -1,9 +1,48 @@
 # Python
 .venv
+__pycache__/
+*.py[cod]
+*.egg-info/
 plan.md
 
-# 大模型文件
+# 大模型文件（体积大 / 第三方授权）
 *.onnx
 backend/models/
 原神/
 大肥鱼-B站/
+
+# 敏感配置与密钥（真实 API Key、账号信息）
+backend/config.yaml
+*.env
+.env
+.env.*
+*.pem
+*.key
+secrets.*
+*secret*.json
+*token*.json
+*credential*
+
+# 运行时数据（会话记录、长期记忆、评审记录、个人数据）
+backend/data/
+*.db
+*.sqlite
+*.sqlite3
+
+# 浏览器登录态（Cookie / 本地存储）
+browser_profile/
+backend/data/browser_profile/
+
+# 日志与临时文件
+*.log
+logs/
+tmp/
+tmp*/
+*.tmp
+*.bak
+.venv/
+# 个人/参赛私密材料（含联系方式、签名、评审 Key）
+docs/作品说明书.md
+docs/报名*
+docs/参赛*
+docs/评审*

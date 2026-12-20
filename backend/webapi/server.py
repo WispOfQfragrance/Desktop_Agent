@@ -127,17 +127,21 @@ def _parse_tool_calls(text: str) -> list[dict] | None:
 def _context_messages(msgs: list[dict], max_tool_chars: int = 600) -> list[dict]:
     """把数据库里的历史消息整理成 LLM 上下文。
 
-    - user/assistant 原文保留(跳过执行过程占位记录)
-    - tool 记录压缩成 assistant 摘要,让 Agent 记得自己做过什么、结果是什么
+    - user/assistant 原文保留(跳过执行过程占位、以及历史里伪造的“[工具 ...]”日志)
+    - tool 记录汇总成一条 system 日志,不要伪装成 assistant 发言,否则模型会模仿并幻觉自己执行过工具
     - 合并连续的 assistant 消息
     """
     out: list[dict] = []
+    tool_lines: list[str] = []
     for m in msgs:
         role = m.get("role")
-        content = m.get("content", "") or ""
+        content = (m.get("content", "") or "").strip()
         if role in ("user", "assistant"):
-            if role == "assistant" and content.startswith("(执行: "):
+            if role == "user" and content.startswith("[select]"):
                 continue
+            if role == "assistant":
+                if content.startswith("(执行: ") or content.startswith("[plan]") or content.startswith("[工具 "):
+                    continue
             out.append({"role": role, "content": content[:2000]})
         elif role == "tool":
             try:
@@ -146,16 +150,21 @@ def _context_messages(msgs: list[dict], max_tool_chars: int = 600) -> list[dict]
                 res = json.dumps(obj.get("result"), ensure_ascii=False)
             except Exception:
                 tool, res = "", content
-            out.append({
-                "role": "assistant",
-                "content": f"[工具 {tool} 执行结果] {res[:max_tool_chars]}",
-            })
+            tool_lines.append(f"- {tool}: {res[:max_tool_chars]}")
     merged: list[dict] = []
     for m in out:
         if merged and merged[-1]["role"] == "assistant" and m["role"] == "assistant":
             merged[-1]["content"] += "\n" + m["content"]
         else:
             merged.append(dict(m))
+    if tool_lines:
+        merged.insert(0, {
+            "role": "system",
+            "content": (
+                "[历史工具执行记录（系统日志,不是助手发言,仅供参考;不要照抄或伪造此类日志）]\n"
+                + "\n".join(tool_lines[-8:])
+            ),
+        })
     return merged
 
 
@@ -207,6 +216,11 @@ class ToolRequest(BaseModel):
 class Live2DSwitchRequest(BaseModel):
     folder: str = ""
     name: str = ""
+
+
+class ReviewDecisionRequest(BaseModel):
+    index: int
+    accept: bool = True
 
 
 # ---------- App ----------
@@ -324,6 +338,51 @@ def make_app(
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=res.get("error", "切换 Live2D 皮肤失败"))
         return res
+
+    # ---------- 串口控制 ----------
+
+    @app.get("/api/serial/status")
+    async def serial_status():
+        from agent import serial_control as serial_mod
+        return serial_mod.get_status()
+
+    # ---------- 任务进度 ----------
+
+    @app.get("/api/progress")
+    async def get_progress():
+        from agent import progress as progress_mod
+        return progress_mod.get_state()
+
+    # ---------- 文件修改评审 ----------
+
+    @app.get("/api/reviews")
+    async def get_reviews():
+        from agent import reviews as reviews_mod
+        return {"reviews": reviews_mod.list_pending()}
+
+    @app.get("/api/reviews/{rid}")
+    async def get_review_detail(rid: str):
+        from agent import reviews as reviews_mod
+        rec = reviews_mod.get_review(rid)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="评审记录不存在")
+        return rec
+
+    @app.post("/api/reviews/{rid}/decision")
+    async def review_decision(rid: str, req: ReviewDecisionRequest):
+        from agent import reviews as reviews_mod
+        rec = reviews_mod.decide(rid, int(req.index), bool(req.accept))
+        if rec is None:
+            raise HTTPException(status_code=404, detail="评审记录不存在")
+        return rec
+
+    @app.post("/api/reviews/{rid}/accept_all")
+    async def review_accept_all(rid: str):
+        from agent import reviews as reviews_mod
+        rec = reviews_mod.accept_all(rid)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="评审记录不存在")
+        return rec
 
     @app.get("/api/config")
     async def get_config():
@@ -474,9 +533,10 @@ def make_app(
         timeout = req.timeout or config_ref.get("llm_chat_timeout_s", 15.0)
 
         # ===== 阶段 A:Plan =====
-        need_plan = any(kw in req.text for kw in [
+        req_lower = req.text.lower()
+        need_plan = any(kw in req_lower for kw in [
             "帮我", "帮个忙", "请帮", "帮我把", "帮我找", "帮我查",
-            "截图", "截图", "截一下", "截个图", "截个屏", "截屏",
+            "截图", "截一下", "截个图", "截个屏", "截屏",
             "搜索", "搜一下", "查找", "找一下", "找出", "看看有什么",
             "创建", "新建", "写一个", "生成", "做一个", "创建一个",
             "删除", "删掉", "清理", "清空", "移除",
@@ -487,10 +547,12 @@ def make_app(
             "写文件", "改文件", "编辑文件", "修改文件",
             "列出来", "给我看看", "展示", "显示",
             "读一下", "读取", "查看内容",
-            "安装", "配置", "设置",
+            "安装", "配置", "设置", "实现", "修复", "验收", "验证", "检查", "部署",
+            "再试", "重新", "没实现", "没有实现",
             # 新能力触发词
             "文档", "word", "docx", "ppt", "幻灯", "演示", "报告", "方案",
             "代码", "脚本", "编程", "程序",
+            "服务器", "网站", "网页", "前端", "后端", "python", "html", "css", "javascript", "项目",
             "摄像头", "拍照", "拍一张", "拍张", "看看周围", "看看我", "环境",
             "识别图片", "图片里", "截图里", "分析图片", "描述图片",
             "音量", "静音", "媒体", "播放", "暂停", "下一首", "上一首",
@@ -503,6 +565,7 @@ def make_app(
         ])
 
         plan = None
+        plan_parse_failed = False
         if need_plan:
             logger.info("Planning for: %s", req.text[:60])
             # planner 也要看历史才能理解"那你搜一下"指的是 D:/Pictures
@@ -518,19 +581,26 @@ def make_app(
                 )
             except Exception as e:
                 logger.error("Plan failed: %s", e)
+                plan = None
             if plan:
                 logger.info("Plan: %s steps", len(plan))
                 print(f"[PLAN] {len(plan)} steps:", flush=True)
                 for i, s in enumerate(plan):
                     print(f"  [{i+1}] {s['tool']} {s.get('args', '')}", flush=True)
                 await ws_send({"type": "plan", "steps": plan})
+            elif plan is None:
+                plan_parse_failed = True
+                logger.info("Plan parse failed, will reply with failure notice")
+                print("[PLAN] None (parse failed)", flush=True)
             else:
-                logger.info("No plan generated, falling back to direct chat")
-                print("[PLAN] None (fallback direct chat)", flush=True)
+                logger.info("Plan empty (no tools needed), falling back to direct chat")
+                print("[PLAN] [] (direct chat)", flush=True)
 
         # ===== 阶段 B:Execute =====
         steps_executed = 0
+        from agent import progress as progress_mod
         if plan:
+            progress_mod.start_task(req.text, plan[:8])
             # 告诉 LLM 我们在执行 plan
             messages.append({
                 "role": "assistant",
@@ -541,7 +611,7 @@ def make_app(
                 "content": f"执行计划: {json.dumps(plan, ensure_ascii=False)}。请根据执行结果继续下一步或告诉我是否需要调整。",
             })
 
-            for step in plan[:8]:  # 最多 8 步
+            for step_idx, step in enumerate(plan[:8]):  # 最多 8 步
                 tool_name = step.get("tool", "")
                 tool_args = step.get("args", {})
                 if not tool_name:
@@ -549,6 +619,7 @@ def make_app(
 
                 logger.info("Execute [%d/%d]: %s %s", steps_executed + 1, len(plan), tool_name, tool_args)
                 print(f"[EXEC {steps_executed+1}/{len(plan)}] {tool_name} {tool_args}", flush=True)
+                progress_mod.mark_running(step_idx, tool_name, tool_args)
                 await ws_send({
                     "type": "tool_call",
                     "tool": tool_name,
@@ -558,56 +629,68 @@ def make_app(
                 memory.add_message(sid, "assistant", f"(执行: {tool_name} {json.dumps(tool_args, ensure_ascii=False)})")
 
                 result = await run_tool(tool_name, tool_args, ws_send=ws_send)
+                progress_mod.mark_done(step_idx, result)
                 print(f"[RESULT] {json.dumps(result, ensure_ascii=False)[:300]}", flush=True)
                 memory.add_message(sid, "tool", json.dumps({
                     "tool": tool_name, "args": tool_args, "result": result,
                 }, ensure_ascii=False))
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        f"[系统记录的步骤执行结果 {steps_executed + 1}/{len(plan)}] "
+                        f"{tool_name}: {json.dumps(result, ensure_ascii=False)[:1500]}"
+                    ),
+                })
 
-                # 把执行结果喂给 LLM,让它判断是否继续
-                messages.append({"role": "user", "content": (
-                    f"工具 {tool_name} 执行结果: {json.dumps(result, ensure_ascii=False)}\n"
-                    "继续执行下一步,还是需要调整计划?请用自然语言回复。"
-                )})
-
-                try:
-                    raw = await provider.chat(
-                        messages, temperature=0.3, max_tokens=400, timeout=timeout,
-                    )
-                    messages.append({"role": "assistant", "content": raw})
-                except Exception as e:
-                    logger.error("Step LLM failed: %s", e)
-                    break
-
+                # 不再每步都问 LLM 是否继续:计划已生成,直接顺序执行所有步骤,
+                # 避免额外 LLM 调用超时/失败导致后续步骤被 break 中断。
                 steps_executed += 1
 
             logger.info("Plan executed: %d/%d steps", steps_executed, len(plan))
 
         # ===== 阶段 C:Summarize =====
-        # 把执行状态清楚告诉 LLM,防止它幻觉"自己没权限"
-        if plan and steps_executed > 0:
-            summary_prompt = (
-                f"请用简洁自然的中文总结一下刚才做了什么。"
-                f"【注意】你**拥有**文件系统访问权限,刚才的 {steps_executed}/{len(plan)} 步工具调用都已执行。"
-                "✅ 不要说'我没法访问电脑'、'没有权限'、'无法读取文件'这类话。"
-                "✅ 如果工具执行返回了 ok:true,请如实告诉用户结果。"
-                "❌ 不要道歉或说自己能力有限。"
+        if plan_parse_failed:
+            # 规划失败时不要走普通聊天,否则模型看到历史工具日志会伪造“已执行”的假象
+            final_reply = (
+                "抱歉,我这次没能生成可执行的计划(规划失败),所以没有创建或修改任何文件。"
+                "请再试一次,或把需求说得更具体一些。"
             )
         else:
-            summary_prompt = "请用简洁自然的中文回复用户。"
-        messages.append({"role": "user", "content": summary_prompt})
-
-        try:
-            final_reply = await provider.chat(
-                messages, temperature=0.7,
-                max_tokens=config_ref.get("llm_chat_max_tokens", 600),
-                timeout=timeout,
-            )
-        except Exception as e:
-            logger.error("Summarize LLM failed: %s", e)
-            if steps_executed > 0:
-                final_reply = f"好的,已经执行了 {steps_executed} 步,过程中有错误,你可以再问我~"
+            # 把执行状态清楚告诉 LLM,防止它幻觉"自己没权限"
+            if plan and steps_executed > 0:
+                summary_prompt = (
+                    f"请用简洁自然的中文总结一下刚才做了什么。"
+                    f"【注意】你**拥有**文件系统访问权限,刚才的 {steps_executed}/{len(plan)} 步工具调用都已执行。"
+                    "✅ 不要说'我没法访问电脑'、'没有权限'、'无法读取文件'这类话。"
+                    "✅ 如果工具执行返回了 ok:true,请如实告诉用户结果。"
+                    "❌ 不要道歉或说自己能力有限。"
+                )
             else:
-                final_reply = f"(回复失败: {e})"
+                summary_prompt = (
+                    "请用简洁自然的中文回复用户。"
+                    "【注意】本轮没有执行任何工具,不要声称你创建/修改了文件或操作了电脑,"
+                    "也不要输出 [工具 ... 执行结果] 之类的伪造日志。"
+                )
+            messages.append({"role": "user", "content": summary_prompt})
+
+            try:
+                final_reply = await provider.chat(
+                    messages, temperature=0.7,
+                    max_tokens=config_ref.get("llm_chat_max_tokens", 600),
+                    timeout=timeout,
+                )
+            except Exception as e:
+                logger.error("Summarize LLM failed: %s", e)
+                if steps_executed > 0:
+                    final_reply = f"好的,已经执行了 {steps_executed} 步,过程中有错误,你可以再问我~"
+                else:
+                    final_reply = f"(回复失败: {e})"
+
+        if plan:
+            progress_mod.finish_task(
+                "completed" if steps_executed > 0 else "failed",
+                final_reply,
+            )
 
         memory.add_message(sid, "assistant", final_reply)
         print(f"[FINAL] {final_reply[:200]}", flush=True)

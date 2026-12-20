@@ -60,6 +60,12 @@ class BackendThread(QThread):
             live2d_mod.bind_config(config)
         except Exception:
             pass
+        try:
+            from agent import serial_control as serial_mod
+            serial_mod.bind_config(config)
+            serial_mod.start()
+        except Exception as e:
+            logger.warning("Start serial control failed: %s", e)
 
         state_ref: dict = {
             "state": "DORMANT",
@@ -162,6 +168,14 @@ def main() -> None:
         )
     except Exception as e:
         logger.warning("Register Live2D switch callback failed: %s", e)
+
+    # 串口命令 -> 主线程执行语音输入 / 关闭 AI(换装直接走 live2d.switch_model)
+    try:
+        from agent import serial_control as serial_mod
+        serial_mod.set_action_callback(lambda action: agent_win.serial_action.emit(action))
+        app.aboutToQuit.connect(serial_mod.stop)
+    except Exception as e:
+        logger.warning("Register serial action callback failed: %s", e)
 
     # ---------- Signals ----------
     def on_started(port: int) -> None:

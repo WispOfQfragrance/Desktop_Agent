@@ -248,7 +248,7 @@ async function renderHabits() {
   ];
   return `
     <h1>习惯</h1>
-    <p class="page-desc">设置桌面宠物的互动习惯与外观偏好,保存后写入配置文件;界面外观会立即生效,其余习惯重启应用生效。</p>
+    <p class="page-desc">设置桌面宠物的互动习惯与外观偏好,保存后写入配置文件;界面外观与串口控制会立即生效,其余习惯重启应用生效。</p>
 
     <div class="habit-grid">
       <div class="habit-card wide">
@@ -299,6 +299,47 @@ async function renderHabits() {
               <div class="skin-state">${m.folder === curSkin ? "使用中" : "点击切换"}</div>
             </div>
           `).join("") : '<div class="hint">暂未发现 Live2D 模型</div>'}
+        </div>
+      </div>
+
+      <div class="habit-card wide">
+        <div class="habit-head">
+          <div class="habit-title"><span class="emoji">🔌</span>串口控制</div>
+          <label class="switch" title="打开/关闭串口控制">
+            <input type="checkbox" id="h-serial-enabled" ${config.serial_enabled ? "checked" : ""}>
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div class="habit-desc">打开后通过串口输入命令控制角色:换装、唤起/停止语音输入、关闭 AI。保存后自动连接串口,无需重启。</div>
+        <div class="appearance-grid">
+          <div class="appearance-item">
+            <div class="field-label">串口</div>
+            <div class="inputs">
+              <input type="text" id="h-serial-port" placeholder="例如 COM3"
+                     value="${escapeHtml(config.serial_port || "")}">
+            </div>
+          </div>
+          <div class="appearance-item">
+            <div class="field-label">波特率</div>
+            <div class="inputs">
+              <select id="h-serial-baud">
+                ${[9600, 19200, 38400, 57600, 115200].map(b =>
+                  `<option value="${b}" ${Number(config.serial_baud ?? 115200) === b ? "selected" : ""}>${b}</option>`
+                ).join("")}
+              </select>
+            </div>
+          </div>
+          <div class="appearance-item">
+            <div class="field-label">当前状态</div>
+            <div class="serial-status" id="h-serial-status">${config.serial_enabled ? "连接中..." : "未开启"}</div>
+          </div>
+        </div>
+        <div class="serial-cmds">
+          <div><code>SKIN 胡桃</code> / <code>SKIN 大肥鱼</code> / <code>SKIN NEXT</code> — 换装</div>
+          <div><code>VOICE</code> — 唤起 / 停止语音输入（再发一次停止）</div>
+          <div><code>CLOSE</code> — 关闭 AI</div>
+          <div><code>PING</code> / <code>HELP</code> — 测试连接 / 查看命令列表</div>
+          <div class="hint">命令按行发送（以回车换行结尾），串口会返回 <code>OK ...</code> 或 <code>ERR ...</code>；也支持中文命令 <code>换装 胡桃</code>、<code>语音</code>、<code>关闭</code>。</div>
         </div>
       </div>
 
@@ -367,12 +408,38 @@ async function renderHabits() {
 
     <div class="btn-row">
       <button class="btn" id="save-habits">保存习惯</button>
-      <span class="tip">保存后重启应用生效</span>
+      <span class="tip">界面外观、串口控制保存后立即生效;其余习惯重启应用生效</span>
     </div>
   `;
 }
 
+async function refreshSerialStatus() {
+  const el = document.getElementById("h-serial-status");
+  if (!el) return;
+  try {
+    const s = await fetchJSON(`${API}/api/serial/status`, 1, 200);
+    if (!s.enabled) {
+      el.className = "serial-status";
+      el.textContent = "未开启";
+    } else if (s.connected) {
+      el.className = "serial-status online";
+      el.textContent = `已连接 ${s.port} @ ${s.baud}`;
+    } else if (!s.port) {
+      el.className = "serial-status error";
+      el.textContent = "未连接:请填写串口(如 COM3)";
+    } else {
+      el.className = "serial-status error";
+      el.textContent = `未连接 ${s.port}${s.last_error ? ": " + s.last_error : ""}`;
+      el.title = s.last_error || "";
+    }
+  } catch (e) {
+    el.className = "serial-status";
+    el.textContent = "状态获取失败";
+  }
+}
+
 function wireHabits() {
+  refreshSerialStatus();
   const rootStyle = document.documentElement.style;
   const bindRange = (id, valId, fmt, onInput) => {
     const el = document.getElementById(id);
@@ -443,10 +510,15 @@ function wireHabits() {
       bubble_style:    selected?.dataset.style || "pink",
       bubble_duration: Number(document.getElementById("h-bubble").value),
       window_position: document.getElementById("h-position").value,
+      serial_enabled:  document.getElementById("h-serial-enabled").checked,
+      serial_port:     (document.getElementById("h-serial-port").value || "").trim(),
+      serial_baud:     Number(document.getElementById("h-serial-baud").value),
     };
 
     await patchConfig(patch, false);
-    toast("已保存:界面外观立即生效,其他习惯重启后生效", "ok");
+    toast("已保存:界面外观立即生效,串口控制自动连接,其他习惯重启后生效", "ok");
+    setTimeout(refreshSerialStatus, 500);
+    setTimeout(refreshSerialStatus, 1400);
   });
 }
 

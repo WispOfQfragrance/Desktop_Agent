@@ -15,8 +15,8 @@ llm_base_url: https://api.deepseek.com/v1
 llm_model: deepseek-chat
 llm_enabled: true
 llm_options_timeout_s: 3.0
-llm_planner_timeout_s: 25.0
-llm_planner_max_tokens: 2500
+llm_planner_timeout_s: 40.0
+llm_planner_max_tokens: 4000
 
 # -- 语音输入(本地离线 STT) --
 stt_engine: sensevoice       # sensevoice(离线,推荐) | whisper(需本地模型缓存)
@@ -26,8 +26,13 @@ stt_language: zh             # zh / en / ja / ko / yue / auto
 
 # -- Live2D 桌面宠物 --
 live2d_enabled: true
-live2d_model_dir: 大肥鱼-B站
-live2d_model_file: 大肥鱼.model3.json
+live2d_model_dir: 原神
+live2d_model_file: Hu Tao.model3.json
+
+# -- 串口控制(外部串口命令控制桌宠:换装 / 语音输入 / 关闭 AI) --
+serial_enabled: false
+serial_port: ""              # 例如 COM3
+serial_baud: 115200          # 常用 9600 / 115200
 
 # -- 摄像头 / 视觉理解 --
 camera_index: 0

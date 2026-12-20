@@ -1,36 +1,43 @@
-# core runtime
-pyyaml>=6.0
-httpx>=0.25.0
-fastapi>=0.115.0
-uvicorn[standard]>=0.30.0
-pydantic>=2.0
+# Desktop Agent dependencies (Python 3.11)
+# Install: .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
 
-# GUI
-PyQt5>=5.15.0
-PyQtWebEngine>=5.15.0
+# Web backend
+fastapi==0.168.1
+uvicorn[standard]==0.58.0
+websockets==17.4
+pydantic==2.14.4
+httpx==0.29.0
+PyYAML==6.0.5
 
-# mouse / keyboard / screen
-pyautogui>=0.9.54
-Pillow>=10.0.0
-screeninfo>=0.8.1
-pygetwindow>=0.0.9
-pynput>=1.7.6
+# Desktop GUI
+PyQt5==5.15.11
+PyQtWebEngine==5.15.7
 
-# local offline speech-to-text (SenseVoice via sherpa-onnx)
-numpy>=1.26.0
-sherpa-onnx>=1.10.0
-sounddevice>=0.4.6
+# Mouse / keyboard / screen / clipboard
+PyAutoGUI==0.9.54
+Pillow==13.0.0
+screeninfo==0.8.1
+PyGetWindow==0.0.9
+pynput==1.8.2
+pyperclip==1.11.0
 
-# optional fallback engine (not required for SenseVoice)
-# faster-whisper>=1.0.0
+# Offline speech-to-text (SenseVoice via sherpa-onnx)
+numpy==2.4.6
+sherpa-onnx==2.0.4
+sounddevice==0.5.6
 
-# office documents / code
-python-docx>=1.1.0
-python-pptx>=0.6.23
+# Camera / vision input
+opencv-python==5.1.0.95
 
-# camera / clipboard
-opencv-python>=4.9.0
-pyperclip>=1.8.2
+# Serial port control
+pyserial==3.5
 
-# browser automation (reuses local Edge/Chrome, persistent login profile)
-playwright>=1.40.0
+# Office documents / PPT
+python-docx==1.2.0
+python-pptx==1.0.2
+
+# Browser automation (uses local Edge/Chrome)
+playwright==1.66.0
+
+# Optional: only needed when stt_engine: whisper in config.yaml
+# faster-whisper==1.2.1

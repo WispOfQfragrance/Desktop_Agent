@@ -18,11 +18,16 @@ import json
 from pathlib import Path
 from urllib.parse import quote
 
+from urllib.parse import quote
+from urllib import request as _urllib_request
 from PyQt5.QtWidgets import (QApplication, QLabel, QLineEdit, QVBoxLayout, QHBoxLayout,
                               QPushButton, QDialog, QWidget, QFrame,
-                              QGraphicsDropShadowEffect)
+                              QGraphicsDropShadowEffect, QPlainTextEdit, QListWidget,
+                              QListWidgetItem, QProgressBar, QScrollArea, QTabWidget,
+                              QTextEdit)
 from PyQt5.QtGui import (QPixmap, QPainter, QColor, QFont, QPen, QPainterPath,
-                          QBrush, QLinearGradient, QPolygon, QCursor)
+                          QBrush, QLinearGradient, QPolygon, QCursor,
+                          QTextCursor, QTextCharFormat)
 from PyQt5.QtCore import (Qt, QTimer, QThread, pyqtSignal, QPropertyAnimation,
                            QEasingCurve, QPoint, QPointF, QRect, QRectF, QUrl, QEvent)
 from PyQt5.QtWebEngineWidgets import QWebEngineView
@@ -41,6 +46,19 @@ def load_config():
 
 
 API_URL = "http://127.0.0.1:8765"
+
+
+def _api_json(method: str, path: str, payload: dict | None = None, timeout: float = 3.0):
+    """轻量同步请求(仅访问本机后端)。"""
+    url = f"{API_URL}{path}"
+    data = None
+    headers = {}
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = _urllib_request.Request(url, data=data, headers=headers, method=method)
+    with _urllib_request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 
 class ChatWorker(QThread):
@@ -71,6 +89,7 @@ class ChatWorker(QThread):
 class VoiceWorker(QThread):
     """后台线程:本地离线 STT 转写 WAV → 文本。"""
     done = pyqtSignal(str)
+    status = pyqtSignal(str)
 
     def __init__(self, wav_path: str, parent=None, model_name: str = "tiny",
                  language: str = "zh", engine: str = "sensevoice", model_dir: str = ""):
@@ -88,7 +107,10 @@ class VoiceWorker(QThread):
                 text = transcribe_sync(self._wav, model_name=self._model, language=self._language)
             else:
                 from stt.sensevoice_engine import transcribe_sync
-                text = transcribe_sync(self._wav, model_dir=self._model_dir, language=self._language)
+                text = transcribe_sync(
+                    self._wav, model_dir=self._model_dir, language=self._language,
+                    on_progress=self.status.emit,
+                )
             self.done.emit(text or "")
         except Exception as e:
             self.done.emit(f"(语音识别失败: {e})")
@@ -456,14 +478,601 @@ class _PetOverlay(QWidget):
             self._owner._paint_action_buttons(painter)
 
 
+class TaskProgressWindow(QWidget):
+    """任务进度窗口:实时展示当前/最近一次任务每一步的执行状态。"""
+
+    _STYLE = """
+    TaskProgressWindow { background-color: #141824; }
+    QLabel { color: #e8eaf6; background: transparent; font-family: "Microsoft YaHei UI", "Noto Sans SC"; font-size: 13px; }
+    QLabel#h1 { font-size: 20px; font-weight: 700; }
+    QLabel#muted { color: #9aa3c0; font-size: 12px; }
+    QLabel#chip { padding: 4px 12px; border-radius: 10px; font-size: 12px; font-weight: 600; }
+    QProgressBar { border: none; border-radius: 7px; background: rgba(255,255,255,0.08); height: 14px; text-align: center; color: #dfe3ff; font-size: 11px; }
+    QProgressBar::chunk { border-radius: 7px; background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #6f7fff, stop:1 #9a7bff); }
+    QScrollArea { background: transparent; border: none; }
+    QWidget#scrollContent { background: transparent; }
+    QFrame#stepCard { background: rgba(255,255,255,0.045); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; }
+    QPushButton { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.14); border-radius: 9px; padding: 7px 14px; color: #e8eaf6; }
+    QPushButton:hover { background: rgba(124,140,255,0.28); border-color: rgba(124,140,255,0.6); }
+    """
+
+    ICONS = {
+        "pending": ("○", "#8b94b3"),
+        "running": ("◐", "#8fa0ff"),
+        "done": ("✓", "#5fd38d"),
+        "failed": ("✗", "#ff7a90"),
+        "skipped": ("–", "#8b94b3"),
+    }
+    STATUS_NAMES = {"pending": "等待中", "running": "执行中", "done": "已完成",
+                    "failed": "失败", "skipped": "已跳过"}
+
+    def __init__(self):
+        super().__init__(None)
+        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        self.setWindowTitle("任务进度 - MyAgent")
+        self.resize(640, 680)
+        self.setStyleSheet(self._STYLE)
+        self._sig = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(22, 20, 22, 18)
+        root.setSpacing(12)
+
+        head = QHBoxLayout()
+        title = QLabel("任务进度")
+        title.setObjectName("h1")
+        head.addWidget(title)
+        head.addStretch(1)
+        self.status_chip = QLabel("—")
+        self.status_chip.setObjectName("chip")
+        head.addWidget(self.status_chip)
+        root.addLayout(head)
+
+        self.task_title = QLabel("暂无任务记录")
+        self.task_title.setWordWrap(True)
+        self.task_title.setStyleSheet("font-size: 14px; font-weight: 600;")
+        root.addWidget(self.task_title)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0)
+        self.progress.setFormat("0 / 0")
+        root.addWidget(self.progress)
+
+        self.hint = QLabel("让 Agent 帮你完成一件事后,这里会实时显示每一步的执行进度。")
+        self.hint.setObjectName("muted")
+        self.hint.setWordWrap(True)
+        root.addWidget(self.hint)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll_content = QWidget()
+        self.scroll_content.setObjectName("scrollContent")
+        self.steps_layout = QVBoxLayout(self.scroll_content)
+        self.steps_layout.setContentsMargins(0, 0, 6, 0)
+        self.steps_layout.setSpacing(8)
+        self.steps_layout.addStretch(1)
+        self.scroll.setWidget(self.scroll_content)
+        root.addWidget(self.scroll, 1)
+
+        self.summary_lbl = QLabel("")
+        self.summary_lbl.setObjectName("muted")
+        self.summary_lbl.setWordWrap(True)
+        root.addWidget(self.summary_lbl)
+
+        footer = QHBoxLayout()
+        footer.addStretch(1)
+        btn_refresh = QPushButton("立即刷新")
+        btn_refresh.clicked.connect(self.refresh)
+        btn_close = QPushButton("关闭")
+        btn_close.clicked.connect(self.hide)
+        footer.addWidget(btn_refresh)
+        footer.addWidget(btn_close)
+        root.addLayout(footer)
+
+        self._timer = QTimer(self)
+        self._timer.setInterval(700)
+        self._timer.timeout.connect(self.refresh)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sig = None
+        self.refresh()
+        self._timer.start()
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def _clear_steps(self):
+        while self.steps_layout.count():
+            item = self.steps_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self.steps_layout.addStretch(1)
+
+    def refresh(self):
+        try:
+            state = _api_json("GET", "/api/progress", timeout=1.5)
+        except Exception:
+            return
+        task = state.get("current")
+        if not task:
+            if self._sig != "empty":
+                self._sig = "empty"
+                self.task_title.setText("暂无任务记录")
+                self.status_chip.setText("空闲")
+                self.status_chip.setStyleSheet(
+                    "background: rgba(255,255,255,0.08); color: #9aa3c0; padding: 4px 12px; border-radius: 10px;")
+                self.progress.setRange(0, 1)
+                self.progress.setValue(0)
+                self.progress.setFormat("等待任务")
+                self._clear_steps()
+                self.hint.show()
+                self.summary_lbl.setText("")
+            return
+
+        sig = json.dumps(task, sort_keys=True, ensure_ascii=False)
+        if sig == self._sig:
+            return
+        self._sig = sig
+        self.hint.hide()
+
+        status = task.get("status", "running")
+        status_map = {
+            "running": ("进行中", "#7c8cff", "rgba(124,140,255,0.22)"),
+            "completed": ("已完成", "#5fd38d", "rgba(95,211,141,0.18)"),
+            "failed": ("失败", "#ff7a90", "rgba(255,122,144,0.18)"),
+        }
+        s_text, s_color, s_bg = status_map.get(status, (status, "#9aa3c0", "rgba(255,255,255,0.08)"))
+        self.status_chip.setText(s_text)
+        self.status_chip.setStyleSheet(
+            f"background: {s_bg}; color: {s_color}; padding: 4px 12px; border-radius: 10px; font-weight: 600;")
+
+        self.task_title.setText(task.get("title") or "未命名任务")
+        steps = task.get("steps", [])
+        total = len(steps)
+        finished = sum(1 for s in steps if s.get("status") in ("done", "failed", "skipped"))
+        self.progress.setRange(0, max(1, total))
+        self.progress.setValue(100 if status == "completed" and total else finished)
+        if status == "completed" and total:
+            self.progress.setValue(total)
+        self.progress.setFormat(f"{finished} / {total} 步")
+
+        self._clear_steps()
+        if not steps:
+            empty = QLabel("这次任务没有需要分步执行的工具调用。")
+            empty.setObjectName("muted")
+            self.steps_layout.insertWidget(0, empty)
+        else:
+            for i, step in enumerate(steps):
+                st = step.get("status", "pending")
+                icon, color = self.ICONS.get(st, ("○", "#8b94b3"))
+                card = QFrame()
+                card.setObjectName("stepCard")
+                lay = QVBoxLayout(card)
+                lay.setContentsMargins(14, 10, 14, 10)
+                lay.setSpacing(5)
+
+                top = QHBoxLayout()
+                icon_lbl = QLabel(icon)
+                icon_lbl.setFixedWidth(22)
+                icon_lbl.setStyleSheet(f"color: {color}; font-size: 15px; font-weight: 700;")
+                tool_lbl = QLabel(f"第 {i + 1} 步 · {step.get('tool') or '(未知工具)'}")
+                tool_lbl.setStyleSheet("font-weight: 600; font-size: 13px;")
+                state_lbl = QLabel(self.STATUS_NAMES.get(st, st))
+                state_lbl.setStyleSheet(f"color: {color}; font-size: 12px; font-weight: 600;")
+                top.addWidget(icon_lbl)
+                top.addWidget(tool_lbl, 1)
+                top.addWidget(state_lbl)
+                lay.addLayout(top)
+
+                args_prev = str(step.get("args_preview") or "").strip()
+                if args_prev and args_prev not in ("{}", "null"):
+                    al = QLabel(f"参数: {args_prev}")
+                    al.setObjectName("muted")
+                    al.setWordWrap(True)
+                    lay.addWidget(al)
+
+                result_text = ""
+                if st == "failed":
+                    result_text = f"错误: {step.get('error') or step.get('result_preview') or '执行失败'}"
+                elif st == "running":
+                    result_text = "正在执行…"
+                elif st in ("done", "skipped") and step.get("result_preview"):
+                    result_text = f"结果: {step.get('result_preview')}"
+                if result_text:
+                    rl = QLabel(result_text[:320])
+                    rl.setObjectName("muted")
+                    rl.setWordWrap(True)
+                    lay.addWidget(rl)
+
+                self.steps_layout.insertWidget(self.steps_layout.count() - 1, card)
+
+        summary = str(task.get("summary") or "").strip()
+        self.summary_lbl.setText(f"总结: {summary}" if summary else "")
+
+
+class ReviewWindow(QWidget):
+    """文件修改评审窗口:逐处高亮对比旧/新内容,可逐处评审或整文件通过。"""
+
+    _STYLE = """
+    ReviewWindow { background-color: #141824; }
+    QLabel { color: #e8eaf6; background: transparent; font-family: "Microsoft YaHei UI", "Noto Sans SC"; font-size: 13px; }
+    QLabel#h1 { font-size: 20px; font-weight: 700; }
+    QLabel#muted { color: #9aa3c0; font-size: 12px; }
+    QListWidget { background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 6px; color: #e8eaf6; outline: none; }
+    QListWidget::item { padding: 10px; border-radius: 8px; margin: 2px; }
+    QListWidget::item:selected { background: rgba(124,140,255,0.35); color: white; }
+    QPlainTextEdit { background: rgba(10,12,20,0.65); border: 1px solid rgba(255,255,255,0.09); border-radius: 10px; color: #dfe3f5; font-family: Consolas, "Microsoft YaHei UI"; font-size: 12px; padding: 8px; }
+    QTabWidget::pane { border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; top: -1px; }
+    QTabBar::tab { background: transparent; color: #9aa3c0; padding: 8px 16px; }
+    QTabBar::tab:selected { color: #e8eaf6; border-bottom: 2px solid #7c8cff; }
+    QPushButton { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.14); border-radius: 9px; padding: 7px 14px; color: #e8eaf6; }
+    QPushButton:hover { background: rgba(124,140,255,0.28); border-color: rgba(124,140,255,0.6); }
+    QPushButton:disabled { color: #6b7390; background: rgba(255,255,255,0.03); border-color: rgba(255,255,255,0.06); }
+    QPushButton#primary { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #6f7fff, stop:1 #9a7bff); border: none; color: white; font-weight: 600; }
+    QPushButton#primary:hover { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #7e8cff, stop:1 #a98cff); }
+    QPushButton#accept { background: rgba(95,211,141,0.18); border-color: rgba(95,211,141,0.5); color: #bff5d6; }
+    QPushButton#accept:hover { background: rgba(95,211,141,0.32); }
+    QPushButton#reject { background: rgba(255,122,144,0.14); border-color: rgba(255,122,144,0.45); color: #ffd0d8; }
+    QPushButton#reject:hover { background: rgba(255,122,144,0.26); }
+    """
+
+    def __init__(self):
+        super().__init__(None)
+        self.setWindowFlags(Qt.Window | Qt.WindowStaysOnTopHint)
+        self.setWindowTitle("评审修改 - MyAgent")
+        self.resize(980, 760)
+        self.setStyleSheet(self._STYLE)
+        self.reviews: list[dict] = []
+        self.cur_review: dict | None = None
+        self.hunk_idx = 0
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 16)
+        root.setSpacing(10)
+
+        head = QHBoxLayout()
+        title = QLabel("评审修改")
+        title.setObjectName("h1")
+        head.addWidget(title)
+        self.count_lbl = QLabel("")
+        self.count_lbl.setObjectName("muted")
+        head.addWidget(self.count_lbl)
+        head.addStretch(1)
+        btn_refresh = QPushButton("刷新")
+        btn_refresh.clicked.connect(self.refresh)
+        self.btn_accept_all = QPushButton("通过整个文件")
+        self.btn_accept_all.setObjectName("primary")
+        self.btn_accept_all.clicked.connect(self.accept_all)
+        btn_close = QPushButton("关闭")
+        btn_close.clicked.connect(self.hide)
+        head.addWidget(btn_refresh)
+        head.addWidget(self.btn_accept_all)
+        head.addWidget(btn_close)
+        root.addLayout(head)
+
+        self.path_lbl = QLabel("")
+        self.path_lbl.setObjectName("muted")
+        root.addWidget(self.path_lbl)
+
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        left = QVBoxLayout()
+        left_lbl = QLabel("待评审文件")
+        left_lbl.setStyleSheet("font-weight: 600;")
+        left.addWidget(left_lbl)
+        self.file_list = QListWidget()
+        self.file_list.setFixedWidth(220)
+        self.file_list.currentRowChanged.connect(self._on_file_selected)
+        left.addWidget(self.file_list, 1)
+        body.addLayout(left)
+
+        right = QVBoxLayout()
+        right.setSpacing(8)
+
+        self.tabs = QTabWidget()
+        # Tab 1: 逐处评审
+        tab_hunk = QWidget()
+        th = QVBoxLayout(tab_hunk)
+        th.setContentsMargins(12, 10, 12, 12)
+        th.setSpacing(8)
+
+        nav = QHBoxLayout()
+        self.btn_prev = QPushButton("← 上一处")
+        self.btn_prev.clicked.connect(lambda: self._goto_hunk(-1))
+        self.btn_next = QPushButton("下一处 →")
+        self.btn_next.clicked.connect(lambda: self._goto_hunk(1))
+        self.hunk_title = QLabel("")
+        self.hunk_title.setStyleSheet("font-weight: 600;")
+        self.hunk_title.setAlignment(Qt.AlignCenter)
+        nav.addWidget(self.btn_prev)
+        nav.addWidget(self.hunk_title, 1)
+        nav.addWidget(self.btn_next)
+        th.addLayout(nav)
+
+        self.decision_lbl = QLabel("")
+        self.decision_lbl.setAlignment(Qt.AlignCenter)
+        th.addWidget(self.decision_lbl)
+
+        old_lbl = QLabel("原内容(被替换 / 删除)")
+        old_lbl.setObjectName("muted")
+        th.addWidget(old_lbl)
+        self.old_view = QPlainTextEdit()
+        self.old_view.setReadOnly(True)
+        self.old_view.setMaximumHeight(150)
+        self.old_view.setStyleSheet(
+            "QPlainTextEdit { background: rgba(255,80,100,0.12); border: 1px solid rgba(255,95,115,0.45);"
+            " border-radius: 10px; color: #ffd9df; font-family: Consolas, 'Microsoft YaHei UI'; font-size: 12px; padding: 8px; }")
+        th.addWidget(self.old_view)
+
+        new_lbl = QLabel("修改后(新增内容,绿色高亮区域)")
+        new_lbl.setObjectName("muted")
+        th.addWidget(new_lbl)
+        self.new_view = QPlainTextEdit()
+        self.new_view.setReadOnly(True)
+        self.new_view.setMaximumHeight(200)
+        self.new_view.setStyleSheet(
+            "QPlainTextEdit { background: rgba(70,210,140,0.11); border: 1px solid rgba(85,220,155,0.45);"
+            " border-radius: 10px; color: #d9ffe9; font-family: Consolas, 'Microsoft YaHei UI'; font-size: 12px; padding: 8px; }")
+        th.addWidget(self.new_view, 1)
+
+        action_row = QHBoxLayout()
+        action_row.addStretch(1)
+        self.btn_reject = QPushButton("退回本处(恢复原内容)")
+        self.btn_reject.setObjectName("reject")
+        self.btn_reject.clicked.connect(lambda: self._decide(False))
+        self.btn_accept = QPushButton("通过本处")
+        self.btn_accept.setObjectName("accept")
+        self.btn_accept.clicked.connect(lambda: self._decide(True))
+        action_row.addWidget(self.btn_reject)
+        action_row.addWidget(self.btn_accept)
+        th.addLayout(action_row)
+
+        # Tab 2: 完整文件(高亮修改区域)
+        tab_full = QWidget()
+        tf = QVBoxLayout(tab_full)
+        tf.setContentsMargins(12, 10, 12, 12)
+        full_hint = QLabel("完整文件内容(蓝色高亮为本次修改涉及的行)")
+        full_hint.setObjectName("muted")
+        tf.addWidget(full_hint)
+        self.full_view = QPlainTextEdit()
+        self.full_view.setReadOnly(True)
+        tf.addWidget(self.full_view, 1)
+
+        self.tabs.addTab(tab_hunk, "逐处评审")
+        self.tabs.addTab(tab_full, "完整文件")
+        right.addWidget(self.tabs, 1)
+        body.addLayout(right, 1)
+        root.addLayout(body, 1)
+
+        self.empty_lbl = QLabel("暂无待评审修改\nAgent 修改文本或代码文件后,会在这里显示修改前后的对比。")
+        self.empty_lbl.setObjectName("muted")
+        self.empty_lbl.setAlignment(Qt.AlignCenter)
+        root.addWidget(self.empty_lbl)
+        self._set_controls_enabled(False)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.refresh()
+
+    def refresh(self):
+        try:
+            data = _api_json("GET", "/api/reviews", timeout=2.0)
+            items = data.get("reviews", [])
+        except Exception:
+            return
+        cur_id = self.cur_review.get("id") if self.cur_review else None
+        self.reviews = items
+        self.file_list.blockSignals(True)
+        self.file_list.clear()
+        for r in items:
+            txt = f"{r.get('filename')}\n{r.get('total_hunks', 0)} 处修改 · 待评审 {max(0, int(r.get('total_hunks', 0)) - int(r.get('decided_hunks', 0)))}"
+            it = QListWidgetItem(txt)
+            it.setToolTip(r.get("path", ""))
+            it.setData(Qt.UserRole, r.get("id"))
+            self.file_list.addItem(it)
+        self.file_list.blockSignals(False)
+
+        self.count_lbl.setText(f"待评审文件: {len(items)}" if items else "")
+        if not items:
+            self.cur_review = None
+            self._show_empty(True)
+            return
+        self._show_empty(False)
+        row = 0
+        if cur_id:
+            for i, r in enumerate(items):
+                if r.get("id") == cur_id:
+                    row = i
+                    break
+        self.file_list.blockSignals(True)
+        self.file_list.setCurrentRow(row)
+        self.file_list.blockSignals(False)
+        self._load_review(items[row].get("id"))
+
+    def _show_empty(self, empty: bool):
+        self.empty_lbl.setVisible(empty)
+        self.tabs.setVisible(not empty)
+        self.path_lbl.setVisible(not empty)
+        self._set_controls_enabled(not empty and self.cur_review is not None)
+
+    def _set_controls_enabled(self, enabled: bool):
+        for b in (getattr(self, "btn_prev", None), getattr(self, "btn_next", None),
+                  getattr(self, "btn_accept", None), getattr(self, "btn_reject", None),
+                  getattr(self, "btn_accept_all", None)):
+            if b is not None:
+                b.setEnabled(enabled)
+
+    def _on_file_selected(self, row: int):
+        if row < 0 or row >= len(self.reviews):
+            return
+        self._load_review(self.reviews[row].get("id"))
+
+    def _load_review(self, rid: str | None):
+        if not rid:
+            return
+        try:
+            rec = _api_json("GET", f"/api/reviews/{rid}", timeout=2.0)
+        except Exception:
+            return
+        self.cur_review = rec
+        hunks = rec.get("hunks", [])
+        # 默认定位到第一处未决定的区域
+        self.hunk_idx = 0
+        for h in hunks:
+            if h.get("decision") == "pending":
+                self.hunk_idx = int(h.get("index", 0))
+                break
+        self.path_lbl.setText(f"文件: {rec.get('path', '')}")
+        self._render_hunk()
+        self._render_full(rec)
+        self._set_controls_enabled(bool(hunks))
+
+    def _render_full(self, rec: dict):
+        text = rec.get("new_text", "")
+        self.full_view.setPlainText(text)
+        sels = []
+        doc = self.full_view.document()
+        for h in rec.get("hunks", []):
+            start = max(0, int(h.get("new_start", 1)) - 1)
+            count = max(1, int(h.get("new_lines", 0)))
+            block = doc.findBlockByNumber(start)
+            for _ in range(count):
+                if not block.isValid():
+                    break
+                sel = QTextEdit.ExtraSelection()
+                cur = QTextCursor(block)
+                cur.select(QTextCursor.BlockUnderCursor)
+                sel.cursor = cur
+                fmt = QTextCharFormat()
+                fmt.setBackground(QColor(124, 140, 255, 75))
+                sel.format = fmt
+                sels.append(sel)
+                block = block.next()
+        self.full_view.setExtraSelections(sels)
+
+    def _render_hunk(self):
+        rec = self.cur_review
+        if not rec:
+            return
+        hunks = rec.get("hunks", [])
+        if not hunks:
+            self.hunk_title.setText("没有可评审的修改")
+            self.old_view.setPlainText("")
+            self.new_view.setPlainText("")
+            self.decision_lbl.setText("")
+            return
+        idx = max(0, min(self.hunk_idx, len(hunks) - 1))
+        self.hunk_idx = idx
+        h = hunks[idx]
+        type_names = {"replace": "修改", "delete": "删除", "insert": "新增"}
+        tname = type_names.get(h.get("type"), "修改")
+        self.hunk_title.setText(f"修改区域 {idx + 1} / {len(hunks)}  ·  {tname}")
+
+        if h.get("old_lines", 0) > 0:
+            if h.get("old_lines", 0) == 1:
+                line_info = f"原文件第 {h.get('old_start')} 行"
+            else:
+                line_info = f"原文件第 {h.get('old_start')}–{h.get('old_end')} 行"
+        else:
+            line_info = f"插入位置:原文件第 {h.get('old_start')} 行后"
+        if h.get("new_lines", 0) > 0:
+            if h.get("new_lines", 0) == 1:
+                line_info += f" → 新文件第 {h.get('new_start')} 行"
+            else:
+                line_info += f" → 新文件第 {h.get('new_start')}–{h.get('new_end')} 行"
+        self.hunk_title.setText(self.hunk_title.text() + f"  ({line_info})")
+
+        self.old_view.setPlainText(h.get("old_text", "") or "(无原内容)")
+        self.new_view.setPlainText(h.get("new_text", "") or "(这一段被删除)")
+
+        decision = h.get("decision", "pending")
+        if decision == "accept":
+            self.decision_lbl.setText("✓ 已通过本处(保留修改)")
+            self.decision_lbl.setStyleSheet("color:#5fd38d; font-weight:600;")
+        elif decision == "reject":
+            self.decision_lbl.setText("↩ 已退回本处(已恢复原内容)")
+            self.decision_lbl.setStyleSheet("color:#ff9aa9; font-weight:600;")
+        else:
+            self.decision_lbl.setText("● 待评审:请选择「通过本处」或「退回本处」")
+            self.decision_lbl.setStyleSheet("color:#ffd479; font-weight:600;")
+
+    def _goto_hunk(self, delta: int):
+        if not self.cur_review:
+            return
+        hunks = self.cur_review.get("hunks", [])
+        if not hunks:
+            return
+        self.hunk_idx = (self.hunk_idx + delta) % len(hunks)
+        self._render_hunk()
+
+    def _decide(self, accept: bool):
+        if not self.cur_review:
+            return
+        rid = self.cur_review.get("id")
+        try:
+            rec = _api_json("POST", f"/api/reviews/{rid}/decision",
+                            {"index": self.hunk_idx, "accept": bool(accept)})
+        except Exception as e:
+            self.decision_lbl.setText(f"操作失败: {e}")
+            self.decision_lbl.setStyleSheet("color:#ff7a90; font-weight:600;")
+            return
+        if rec.get("status") != "pending":
+            # 全部区域评审完,刷新列表并进入下一个文件
+            self.cur_review = None
+            self.refresh()
+            return
+        self.cur_review = rec
+        hunks = rec.get("hunks", [])
+        # 自动跳到下一处未决定的区域
+        nxt = None
+        for h in hunks:
+            if h.get("decision") == "pending":
+                nxt = int(h.get("index", 0))
+                if nxt > self.hunk_idx:
+                    break
+        if nxt is None:
+            for h in hunks:
+                if h.get("decision") == "pending":
+                    nxt = int(h.get("index", 0))
+                    break
+        if nxt is None:
+            self.refresh()
+            return
+        self.hunk_idx = nxt
+        self._render_hunk()
+        self._render_full(rec)
+
+    def accept_all(self):
+        if not self.cur_review:
+            return
+        rid = self.cur_review.get("id")
+        try:
+            _api_json("POST", f"/api/reviews/{rid}/accept_all", {})
+        except Exception as e:
+            self.decision_lbl.setText(f"操作失败: {e}")
+            self.decision_lbl.setStyleSheet("color:#ff7a90; font-weight:600;")
+            return
+        self.cur_review = None
+        self.refresh()
+
+
 class AgentWindow(QWidget):
     # 后端切换 Live2D 皮肤时通过信号(跨线程队列)通知主线程重载
     live2d_skin_changed = pyqtSignal(str, str)
+    # 串口控制线程 -> 主线程(语音输入 / 关闭 AI)
+    serial_action = pyqtSignal(str)
 
-    # 浮现按钮圈:打字 / 语音 / 设置 / 关闭
+    # 浮现按钮圈:打字 / 语音 / 任务进度 / 评审修改 / 设置 / 关闭
     ACTIONS = [
         ("type",     "⌨", "打字"),
         ("voice",    "🎤", "语音"),
+        ("progress", "📋", "任务进度"),
+        ("review",   "✅", "评审修改"),
         ("settings", "⚙", "设置"),
         ("close",    "✕", "关闭"),
     ]
@@ -471,6 +1080,8 @@ class AgentWindow(QWidget):
     def __init__(self, settings_win=None):
         super().__init__()
         self._settings_win = settings_win
+        self._progress_win = None
+        self._review_win = None
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setFixedSize(360, 360)
@@ -488,6 +1099,7 @@ class AgentWindow(QWidget):
         self.config = load_config()
         self._place_by_config()
         self.live2d_skin_changed.connect(self._apply_live2d_skin)
+        self.serial_action.connect(self._on_serial_action)
 
         # Live2D 视图(替代静态图片);初始化失败时回退到静态帧
         self.web = None
@@ -730,7 +1342,7 @@ class AgentWindow(QWidget):
     def _action_button_layout(self):
         """右侧竖向胶囊按钮栏:返回 [(key, icon, label, bx, by)] 及胶囊区域。"""
         btn_r = 22
-        gap = 56
+        gap = 50
         cx = self.width() - 40
         cy = self.height() / 2
         n = len(self.ACTIONS)
@@ -817,6 +1429,12 @@ class AgentWindow(QWidget):
             # 按住说话:点一下启动录音,再点停止(简化 push-to-talk)
             self._toggle_voice()
             return
+        elif action == "progress":
+            self._open_progress_window()
+            return
+        elif action == "review":
+            self._open_review_window()
+            return
         elif action == "settings":
             if self._settings_win is not None:
                 self._settings_win.show()
@@ -847,6 +1465,32 @@ class AgentWindow(QWidget):
         self._set_pose("sleep")
 
     # ------- 对话 -------
+
+    def _open_progress_window(self):
+        if self._progress_win is None:
+            self._progress_win = TaskProgressWindow()
+        self._progress_win.show()
+        self._progress_win.raise_()
+        self._progress_win.activateWindow()
+        self._progress_win.refresh()
+
+    def _open_review_window(self):
+        if self._review_win is None:
+            self._review_win = ReviewWindow()
+        self._review_win.show()
+        self._review_win.raise_()
+        self._review_win.activateWindow()
+        self._review_win.refresh()
+
+    def _on_serial_action(self, action: str):
+        """串口命令触发的界面动作(在主线程执行)。"""
+        action = (action or "").strip().lower()
+        print(f"[serial] action -> {action}", flush=True)
+        if action == "voice":
+            self._toggle_voice()
+        elif action == "close":
+            self._show_bubble("收到串口关闭指令，正在退出...")
+            QTimer.singleShot(250, QApplication.quit)
 
     def _open_chat_dialog(self):
         if self._pose == "sleep":
@@ -901,10 +1545,12 @@ class AgentWindow(QWidget):
         if self._recorder.is_running:
             # 停止录音 → 转写 → 发送
             self._voice_timer.stop()
-            self.bubble.set_duration(self.config.get("bubble_duration", 8))
+            # 识别/首次下载模型期间保持气泡常驻，识别完成后再恢复自动隐藏
+            self.bubble.set_duration(0)
             self._show_bubble("语音识别中...")
             wav_path = self._recorder.stop()
             if not wav_path:
+                self.bubble.set_duration(self.config.get("bubble_duration", 8))
                 err = self._recorder.error or "没录到声音,再说一次~"
                 self._show_bubble(err)
                 return
@@ -916,6 +1562,7 @@ class AgentWindow(QWidget):
                 wav_path, self, model_name=model, language=lang,
                 engine=engine, model_dir=model_dir,
             )
+            self._voice_worker.status.connect(self._on_voice_status)
             self._voice_worker.done.connect(self._on_voice_result)
             self._voice_worker.start()
         else:
@@ -938,6 +1585,10 @@ class AgentWindow(QWidget):
             return
         sec = int(time.time() - self._voice_start_ts)
         self._show_bubble(f"🎤 正在录音 {sec}s... 再点 🎤 或按 Ctrl+Shift+V 停止")
+
+    def _on_voice_status(self, text: str):
+        """识别线程回传的进度（例如首次自动下载语音模型）。"""
+        self._show_bubble(text)
 
     def _on_voice_result(self, text: str):
         self.bubble.set_duration(self.config.get("bubble_duration", 8))
